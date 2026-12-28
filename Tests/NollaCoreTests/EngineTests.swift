@@ -16,6 +16,10 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         return Server(baseURL: URL(string: "https://\(host)")!, cookie: "c", protocolClasses: [StubServer.self])
     }
     static func requests(_ host: String) -> [String] { lock.withLock { log[host] ?? [] } }
+    /// The mailbox a request is for, inside an answer.
+    static var account: String { Thread.current.threadDictionary["account"] as? String ?? "" }
+    /// The JSON of a request, inside an answer.
+    static var body: JSON { Thread.current.threadDictionary["body"] as? JSON ?? .null }
     nonisolated(unsafe) private static var bodies: [String: [(what: String, body: Data)]] = [:]
     /// The JSON sent to a path, oldest first.
     static func sent(_ host: String, to what: String) -> [JSON] {
@@ -28,7 +32,10 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         let url = request.url!, host = url.host!, method = request.httpMethod!
         let answer = Self.lock.withLock {
             Self.log[host, default: []].append("\(method) \(url.lastPathComponent)")
-            if let stream = request.httpBodyStream { Self.bodies[host, default: []].append(("\(method) \(url.lastPathComponent)", Self.read(stream))) }
+            let body = request.httpBodyStream.map(Self.read)
+            if let body { Self.bodies[host, default: []].append(("\(method) \(url.lastPathComponent)", body)) }
+            Thread.current.threadDictionary["account"] = request.value(forHTTPHeaderField: "X-Email-Account-ID")
+            Thread.current.threadDictionary["body"] = body.flatMap { try? JSONDecoder().decode(JSON.self, from: $0) }
             return Self.answers[host]
         }
         let (status, body) = answer?(method, url.path) ?? (URLError.Code.notConnectedToInternet.rawValue, "")

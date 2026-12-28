@@ -69,15 +69,15 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(shown, id: \.0) { email, status in
                 switch status {
-                case .ready, .problem: EmptyView()
+                case .ready, .problem, .offline: EmptyView()
                 case .syncing:
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text("Getting mail for \(email)")
                     }
-                case .offline: Label("Offline. Changes are sent later.", systemImage: "wifi.slash")
                 }
             }
+            if shown.contains(where: { $0.1 == .offline }) { Label("Offline. Changes are sent later.", systemImage: "wifi.slash") }
         }
         .font(.subheadline).foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)

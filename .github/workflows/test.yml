@@ -9,3 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: swift test
+  # The tests leave out the iPhone's own files, so this builds them. Nothing is signed.
+  iphone:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install xcodegen
+      - run: xcodegen
+      - run: xcodebuild -project Nolla.xcodeproj -scheme Nolla -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
