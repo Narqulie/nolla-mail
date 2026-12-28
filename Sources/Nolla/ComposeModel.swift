@@ -81,6 +81,8 @@ final class ComposeModel {
     /// The files of images in the text, by content id.
     @ObservationIgnored private var images: [String: Data] = [:]
     @ObservationIgnored private var keptImages: Set<String> = []
+    /// Pictures that have stood in the text of this message. Others in the draft are not for Nolla to judge.
+    @ObservationIgnored private var pictures: Set<String> = []
     /// The ids of files in the draft, by the ids here.
     @ObservationIgnored private var fileIds: [UUID: String] = [:]
     @ObservationIgnored private var draftId: String?
@@ -167,6 +169,8 @@ final class ComposeModel {
             problem = error.localizedDescription
             return
         }
+        // A kept message brings the ones that were in its text before, too.
+        pictures = Set(RichText.contentIds(in: text)).union(request.kept == nil ? [] : Array(images.keys))
         // Text that came along is not saved anywhere yet.
         dirty = !request.text.isEmpty
         ready = true
@@ -468,6 +472,7 @@ final class ComposeModel {
     func attachImage(_ data: Data, name: String, type: String) -> String? {
         let id = "\(UUID().uuidString.lowercased())@nolla"
         images[id] = data
+        pictures.insert(id)
         return attach(name: name, type: type, size: data.count, contentId: id) { data } ? id : nil
     }
 
@@ -521,8 +526,8 @@ final class ComposeModel {
 
     /// A picture deleted from the text is still a file of the draft, and would go out as an attachment.
     private func dropUnusedPictures() {
-        let used = Set(RichText.contentIds(in: text))
-        for file in files { if let id = file.contentId, !used.contains(id), !quote.contains("cid:\(id)") { remove(file) } }
+        let unused = pictures.subtracting(RichText.contentIds(in: text)).filter { !(quote + signature).contains("cid:\($0)") }
+        for file in files { if let id = file.contentId, unused.contains(id) { remove(file) } }
     }
 
     // MARK: Sending

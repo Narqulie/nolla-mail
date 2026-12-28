@@ -78,12 +78,25 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(mail["providerDraftId"].string == "d1")
     }
 
-    @Test func aPictureDeletedFromTheTextIsNotSent() async throws {
+    /// Also when Nolla quit in between.
+    @Test(arguments: [false, true]) func aPictureDeletedFromTheTextIsNotSent(reopened: Bool) async throws {
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
-        let model = await written(try await app(draftSaved))
+        let app = try await app { [draftSaved] method, path in
+            method == "GET" && path.hasSuffix("attachments") ? (200, #"{"attachments":[{"id":"f1","filename":"a.png","size":70}]}"#) : draftSaved(method, path)
+        }
+        var model = await written(app)
         let id = try #require(model.attachImage(png, name: "a.png", type: "image/png"))
         model.text = try #require(RichText.image(png, contentId: id))
+        model.keep()
         model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        if reopened {
+            for _ in 0..<50 where model.files.first?.uploading != false { try await Task.sleep(for: .milliseconds(20)) }
+            model.keep()
+            let kept = try #require(try await unsent().first)
+            model = ComposeModel(app: app)
+            await model.open(ComposeRequest(kept: kept))
+            #expect(model.files.count == 1)
+        }
         #expect(await model.send())
         #expect(removed.count == 1 && model.files.isEmpty)
         // With no file left, the message goes out as it is and not as the draft.
@@ -249,6 +262,27 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         model.sendAt = .now + 7200
         #expect(await model.send())
         #expect(Set(ids()).count == 3)
+    }
+
+    /// Another mail app can mark a picture as part of a text that does not show it, and a signature has pictures of its own.
+    @Test(arguments: [false, true]) func picturesNollaDidNotPutInTheTextStay(sends: Bool) async throws {
+        let signed = #"<img src=\"cid:logo\">Ada"#
+        let app = try await app { [draftSaved] method, path in
+            path.hasSuffix("signature") ? (200, #"{"signatureHtml":"\#(signed)"}"#) : path.hasSuffix("send-as") ? (200, #"{"addresses":[]}"#)
+                : path.hasSuffix("attachment-content") ? (200, "x")
+                : path.hasSuffix("drafts") && method == "GET" ? (200, #"{"draftId":"d1","from":"","to":"\#(at("friend"))","cc":"","bcc":"","subject":"S","html":"Hi<br>\#(signed)","attachments":[{"attachmentId":"x","filename":"a.png","mimeType":"image/png","size":1,"inline":true,"contentId":"pic"},{"attachmentId":"y","filename":"logo.png","mimeType":"image/png","size":1,"inline":true,"contentId":"logo"}]}"#)
+                : draftSaved(method, path)
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        #expect(model.signature.contains("logo"))
+        if sends { #expect(await model.send()) } else {
+            model.close(saving: true)
+            try await Task.sleep(for: .milliseconds(200))
+            // Nothing was changed, so nothing is saved either.
+            #expect(!StubServer.requests(host).contains { $0.hasPrefix("PUT") })
+        }
+        #expect(removed.isEmpty && model.files.count == 2)
     }
 
     /// A draft that is opened again knows its files only by name.
