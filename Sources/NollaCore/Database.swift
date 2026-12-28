@@ -473,7 +473,10 @@ public final class MailDatabase: Sendable {
         while try await pool.write({ db in
             let rows = try Row.fetchAll(db, sql: "SELECT pk, confirmed, html FROM toIndex JOIN message ON pk = messagePk LEFT JOIN body USING (messagePk) ORDER BY receivedAt DESC LIMIT 20")
             for row in rows {
-                try Self.index(HTML.plainText(Self.unpack(row["html"]) ?? ""), of: Self.decode(row["confirmed"]), pk: row["pk"], in: db)
+                // One that cannot be read is left out, or it would stop the rest at every start.
+                if let fields: MessageFields = try? Self.decode(row["confirmed"]) {
+                    try Self.index(HTML.plainText(Self.unpack(row["html"]) ?? ""), of: fields, pk: row["pk"], in: db)
+                }
                 try db.execute(sql: "DELETE FROM toIndex WHERE messagePk = ?", arguments: [row["pk"]])
             }
             return !rows.isEmpty

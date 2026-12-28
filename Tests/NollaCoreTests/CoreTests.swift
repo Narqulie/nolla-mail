@@ -120,6 +120,8 @@ private extension Filter {
         try MailDatabase.migrator.migrate(db.pool)
         // The start does not wait for it, and mail that changes meanwhile is no obstacle.
         #expect(try await threads(db, .typed("päätös")) == [])
+        try await apply(db, patch("broken", fields(at: 9000)))
+        try await db.pool.write { try $0.execute(sql: "INSERT INTO toIndex SELECT pk FROM message WHERE id = 'broken'; UPDATE message SET confirmed = '{' WHERE id = 'broken'") }
         try await db.indexAgain()
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM toIndex") } == 0)
         #expect(try await threads(db, .typed("päätös")) == ["t1"])
