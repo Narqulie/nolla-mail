@@ -62,7 +62,7 @@ enum Panel: String, Identifiable {
 final class WindowModel {
     let app: AppModel
     private(set) var accountId: String?
-    var place: Place = .mailbox(.inbox) { didSet { if place != oldValue { tab = nil; reset() } } }
+    var place: Place = .mailbox(.inbox) { didSet { if place != oldValue { tab = nil; reset(); findHiddenMail() } } }
     /// Name of the open split inbox tab. Nil is the first one.
     private(set) var tab: String?
     var searchText = "" { didSet { if searchText != oldValue { searchChanged() } } }
@@ -143,6 +143,7 @@ final class WindowModel {
         if case .label = place { place = .mailbox(.inbox) }
         tab = nil
         reset()
+        findHiddenMail()
     }
 
     func show(tab name: String) {
@@ -312,6 +313,25 @@ final class WindowModel {
         guard threads.count >= limit, limit < 1000 else { return }
         limit += 200
         observe()
+    }
+
+    @ObservationIgnored private var hiddenMailAsked: [String: Date] = [:]
+
+    /// Gmail leaves spam and the trash out of its listing, so the newest mail there is asked for when one of them opens.
+    /// That costs as much as a search, so it is not repeated at once.
+    private func findHiddenMail() {
+        searchTask?.cancel()
+        searchingServer = false
+        guard case .mailbox(let box) = place, [.spam, .trash].contains(box), let service = app.service else { return }
+        let due = accounts.map(\.account).filter { $0.provider == "google" && hiddenMailAsked["\(box) \($0.id)", default: .distantPast] < .now - 300 }
+        guard !due.isEmpty else { return }
+        for account in due { hiddenMailAsked["\(box) \(account.id)"] = .now }
+        let queries = Dictionary(uniqueKeysWithValues: due.map { ($0.id, SearchQuery("in:\(box.rawValue)")) })
+        searchingServer = true
+        searchTask = Task {
+            _ = await service.search(queries, accounts: due)
+            if !Task.isCancelled { searchingServer = false }
+        }
     }
 
     private func searchChanged() {

@@ -9,13 +9,17 @@ import Testing
     private let db: MailDatabase
     private let host = UUID().uuidString.lowercased()
     private let app: AppModel
+    private let trash = #"{"changes":[{"kind":"message_patch","key":{"accountId":"a","messageId":"old"},"reference":{"conversationId":"old"},"fields":{"receivedAtMs":1,"roles":["trash"]}}],"bodies":[],"unresolved":[]}"#
 
     /// Two mailboxes with one label each and one in common.
     init() async throws {
         db = try MailDatabase()
+        let host = host, trash = trash
         let accounts = ["a", "b"].map { Account(id: $0, email: at($0), provider: "google", disconnected: false) }
         try await db.setAccounts(accounts)
-        app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db), accounts: accounts.map { account in
+        app = AppModel(service: MailService(server: StubServer.server(host) { _, path in
+            path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"old"}]}]}"#) : path.hasSuffix("hydration") ? (200, trash) : nil
+        }, database: db), accounts: accounts.map { account in
             let labels = [("only-\(account.id)", "Only \(account.id)"), ("both-\(account.id)", "Both")].map { MailLabel(id: $0.0, name: $0.1, type: "user") }
             return .init(account: account, labels: labels, splits: [], preferences: .init())
         })
@@ -80,6 +84,21 @@ import Testing
         try await add("2", thread: "t1")
         try await window(select: "t1").snooze(until: .now + 3600)
         #expect(try await changes().map(\.targets) == [["2"]])
+    }
+
+    /// Gmail's listing leaves the trash out, so nothing else would ever bring this message here.
+    @Test func openingTheTrashAsksTheServerForItsMail() async throws {
+        try await app.service?.startOffline()
+        let window = WindowModel(app: app)
+        for _ in 0..<2 {
+            window.place = .mailbox(.trash)
+            for _ in 0..<100 where window.threads.isEmpty || window.searchingServer { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(window.threads.map(\.id.threadId).contains("old"))
+            window.place = .mailbox(.inbox)
+        }
+        // One question for each mailbox, not one for each visit.
+        #expect(StubServer.requests(host).filter { $0 == "GET threads" }.count == 2)
+        await app.service?.stop()
     }
 
     @Test func mailThatCannotBeSnoozedStaysOpen() async throws {
