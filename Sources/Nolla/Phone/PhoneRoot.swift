@@ -36,7 +36,7 @@ struct PhoneRoot: View {
         }
         .sheet(item: $composing) { PhoneComposer(request: $0).environment(app) }
         .onAppear {
-            app.openComposer = { request in
+            app.showComposer = { request in
                 guard model.panel != nil || model.assistant.isOpen else { return composing = request }
                 next = request
                 model.panel = nil

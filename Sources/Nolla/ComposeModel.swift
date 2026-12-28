@@ -71,6 +71,9 @@ final class ComposeModel {
     @ObservationIgnored private let app: AppModel
     /// Outlives the session with the server, so text can still be kept after it ends.
     @ObservationIgnored private var database: MailDatabase?
+    @ObservationIgnored private var closed = false
+    /// Set by the window that shows this message.
+    @ObservationIgnored var bringForward: () -> Void = {}
     private(set) var sessionId = UUID().uuidString.lowercased()
     /// One job for the server until it has answered, however often the user presses Send.
     @ObservationIgnored private var laterRequest = UUID().uuidString.lowercased()
@@ -131,9 +134,15 @@ final class ComposeModel {
     var hasContent: Bool { text.length > 0 || !files.isEmpty || !subject.isEmpty || !to.isEmpty }
     var title: String { subject.isEmpty ? "New Message" : subject }
 
+    func isEditing(_ request: ComposeRequest) -> Bool {
+        guard !closed, request.kind == .draft, let message = request.message else { return false }
+        return message.accountId == accountId && draftMessageIds.contains(message.id)
+    }
+
     // MARK: Opening
 
     func open(_ request: ComposeRequest) async {
+        closed = false
         guard !ready, let service = app.service else { return }
         (self.request, database, problem) = (request, service.database, nil)
         accountId = request.accountId ?? app.accounts.first?.id ?? ""
@@ -393,6 +402,7 @@ final class ComposeModel {
 
     /// Its window is gone.
     func close(saving: Bool) {
+        closed = true
         guard saving else { return app.composing.removeAll { $0 === self } }
         // While the window was open, Undo could have brought them back.
         dropUnusedPictures()

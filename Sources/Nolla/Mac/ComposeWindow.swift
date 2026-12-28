@@ -4,6 +4,7 @@ import SwiftUI
 struct ComposeWindow: View {
     let request: ComposeRequest
     @State private var model: ComposeModel
+    @State private var editor = Editor()
     @State private var choosing = false
     @State private var discarded = false
     @State private var asking = false
@@ -24,7 +25,7 @@ struct ComposeWindow: View {
             ComposeFields(model: model)
             Divider()
             if model.ready {
-                RichTextEditor(text: $model.text, addImage: { model.attachImage($0, name: $1, type: $2) }, focus: !model.to.isEmpty)
+                RichTextEditor(text: $model.text, editor: editor, addImage: { model.attachImage($0, name: $1, type: $2) }, focus: !model.to.isEmpty)
             } else if let problem = model.problem {
                 ContentUnavailableView {
                     Label("The Message Did Not Open", systemImage: "exclamationmark.triangle")
@@ -50,7 +51,7 @@ struct ComposeWindow: View {
                 Button("Insert Image", systemImage: "photo") { choosingImage = true }.help("Put an image in the text (⇧⌘I)")
             }
             ToolbarItem {
-                Button("Continue Writing", systemImage: "sparkles") { continueWriting(in: NSApp.keyWindow) }
+                Button("Continue Writing", systemImage: "sparkles") { continueWriting() }
                     .disabled(model.suggesting).help("Suggest how the text goes on (⌥⌘↩)")
             }
             ToolbarSpacer(.fixed)
@@ -69,14 +70,14 @@ struct ComposeWindow: View {
         // A second importer on the same view would replace the first.
         .background {
             Color.clear.fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) {
-                if case .success(let url) = $0 { NSTextView.composer(in: NSApp.keyWindow)?.insert(imageAt: url) }
+                if case .success(let url) = $0 { editor.view?.insert(imageAt: url) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .insertImage)) { note in
-            if (note.object as? NSWindow)?.title == model.title { choosingImage = true }
+            if let window = note.object as? NSWindow, window === editor.view?.window { choosingImage = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .continueWriting)) { note in
-            if let window = note.object as? NSWindow, window.title == model.title { continueWriting(in: window) }
+            if let window = note.object as? NSWindow, window === editor.view?.window { continueWriting() }
         }
         .sheet(item: $picking) { kind in
             TimePicker(title: kind == .send ? "Send Later" : "Remind Me If Nobody Replies") { date in
@@ -88,7 +89,10 @@ struct ComposeWindow: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text(model.warning ?? "") }
         .dropDestination(for: URL.self) { urls, _ in model.attach(urls.filter(\.isFileURL)) }
-        .onAppear { AppModel.shared.composing.append(model) }
+        .onAppear {
+            AppModel.shared.composing.append(model)
+            model.bringForward = { [editor] in editor.view?.window?.makeKeyAndOrderFront(nil) }
+        }
         .task {
             ComposeModel.undone[request.id] = nil
             await model.open(request)
@@ -103,13 +107,13 @@ struct ComposeWindow: View {
     }
 
     /// The suggestion goes in at the cursor and stays selected, so Delete takes it away.
-    private func continueWriting(in window: NSWindow?) {
-        guard let editor = NSTextView.composer(in: window) else { return }
-        let place = editor.selectedRange().location
+    private func continueWriting() {
+        guard let view = editor.view else { return }
+        let place = view.selectedRange().location
         Task {
-            guard let more = await model.continuation(of: (editor.string as NSString).substring(to: place)) else { return }
-            editor.window?.makeFirstResponder(editor)
-            editor.suggest(more, at: place)
+            guard let more = await model.continuation(of: (view.string as NSString).substring(to: place)) else { return }
+            view.window?.makeFirstResponder(view)
+            view.suggest(more, at: place)
         }
     }
 

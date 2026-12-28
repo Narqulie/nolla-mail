@@ -9,8 +9,12 @@ extension Notification.Name {
     static let continueWriting = Notification.Name("NollaContinueWriting")
 }
 
+/// Reaches the text view from the buttons and menus around it.
+final class Editor { weak var view: ComposeTextView? }
+
 struct RichTextEditor: NSViewRepresentable {
     @Binding var text: NSAttributedString
+    let editor: Editor
     /// Takes an image into the message and returns its content id.
     let addImage: (Data, _ name: String, _ type: String) -> String?
     /// Puts the cursor in the text when the window opens.
@@ -35,6 +39,7 @@ struct RichTextEditor: NSViewRepresentable {
         view.textStorage?.setAttributedString(text)
         view.setSelectedRange(NSRange(location: 0, length: 0))
         view.setAccessibilityLabel("Message")
+        editor.view = view
         if focus {
             Task {
                 // The window picks its first field as it appears, so this has to come after that.
@@ -121,11 +126,6 @@ extension NSTextView {
     /// The message being written, when the cursor is in it.
     static var composing: NSTextView? {
         (NSApp.keyWindow?.firstResponder as? NSTextView).flatMap { $0.isRichText && !$0.isFieldEditor ? $0 : nil }
-    }
-
-    static func composer(in window: NSWindow?) -> ComposeTextView? {
-        func find(_ view: NSView) -> ComposeTextView? { view as? ComposeTextView ?? view.subviews.lazy.compactMap(find).first }
-        return window?.contentView.flatMap(find)
     }
 
     /// Turns bold or italic on or off for the selection, or for what is typed next.

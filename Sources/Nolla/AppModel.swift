@@ -31,7 +31,12 @@ final class AppModel {
     var pendingThread: ThreadID?
     var signedIn: Bool { service != nil }
     /// Shows a message to write: a window on the Mac, a sheet on the iPhone. The app sets it as it starts.
-    @ObservationIgnored var openComposer: (ComposeRequest) -> Void = { _ in }
+    @ObservationIgnored var showComposer: (ComposeRequest) -> Void = { _ in }
+
+    /// Opens a message to write. A draft that is open already comes to the front.
+    func openComposer(_ request: ComposeRequest) {
+        if let open = composing.first(where: { $0.isEditing(request) }) { open.bringForward() } else { showComposer(request) }
+    }
 
     @ObservationIgnored private var undoStack: [(title: String, run: () async -> Void)] = []
     private(set) var undoTitle: String?

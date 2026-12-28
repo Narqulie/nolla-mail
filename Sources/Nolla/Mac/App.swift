@@ -16,14 +16,14 @@ struct NollaApp: App {
             }
             .modifier(Themed())
             .environment(model)
-            .onAppear { model.openComposer = { openWindow(value: $0) } }
+            .onAppear { model.showComposer = { openWindow(value: $0) } }
         }
         .defaultSize(width: 1240, height: 800)
         .windowResizability(.contentMinSize)
         .commands { MailCommands(model: model) }
 
         WindowGroup("New Message", id: "compose", for: ComposeRequest.self) { $request in
-            if let request { ComposeWindow(request: request).modifier(Themed()).environment(model).onAppear { model.openComposer = { openWindow(value: $0) } } }
+            if let request { ComposeWindow(request: request).modifier(Themed()).environment(model).onAppear { model.showComposer = { openWindow(value: $0) } } }
         }
         .defaultSize(width: 680, height: 620)
         .restorationBehavior(.disabled)

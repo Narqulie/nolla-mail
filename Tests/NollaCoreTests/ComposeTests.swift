@@ -178,6 +178,25 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(model.senders.map(\.accountId) == ["a"])
     }
 
+    /// Two windows with the same draft would each save over the other.
+    @Test func aDraftHasOneWindow() async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("drafts") && method == "GET" ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"Hi","attachments":[]}"#) : (404, "{}")
+        }
+        var opened = 0, shown = 0
+        app.showComposer = { _ in opened += 1 }
+        let request = ComposeRequest(kind: .draft, message: try await message()), model = ComposeModel(app: app)
+        await model.open(request)
+        model.bringForward = { shown += 1 }
+        app.composing.append(model)
+        app.openComposer(ComposeRequest(kind: .draft, message: try #require(request.message)))
+        #expect(opened == 0 && shown == 1)
+        // Its window is gone, though the last save may still run.
+        model.close(saving: true)
+        app.openComposer(request)
+        #expect(opened == 1 && shown == 1)
+    }
+
     /// The editor knows only simple styles, so a signature must not pass through it.
     @Test(arguments: ["", #"<br><div class=\"gmail_quote\">Older</div>"#]) func aReopenedDraftKeepsItsSignature(quote: String) async throws {
         let signed = #"<table><tr><td><img src=\"https://x/logo.png\">Ada</td></tr></table>"#
