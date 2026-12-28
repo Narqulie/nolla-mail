@@ -1,0 +1,92 @@
+import Foundation
+import GRDB
+import Testing
+@testable import Nolla
+@testable import NollaCore
+
+/// What the actions of a mail window do, and what they say when there is nothing to do.
+@Suite @MainActor struct WindowTests {
+    private let db: MailDatabase
+    private let host = UUID().uuidString.lowercased()
+    private let app: AppModel
+
+    /// Two mailboxes with one label each and one in common.
+    init() async throws {
+        db = try MailDatabase()
+        let accounts = ["a", "b"].map { Account(id: $0, email: at($0), provider: "google", disconnected: false) }
+        try await db.setAccounts(accounts)
+        app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db), accounts: accounts.map { account in
+            let labels = [("only-\(account.id)", "Only \(account.id)"), ("both-\(account.id)", "Both")].map { MailLabel(id: $0.0, name: $0.1, type: "user") }
+            return .init(account: account, labels: labels, splits: [], preferences: .init())
+        })
+    }
+
+    private func add(_ id: String, account: String = "a", thread: String, roles: String = "\"inbox\"") async throws {
+        let json = """
+            {"kind":"message_patch","key":{"accountId":"\(account)","messageId":"\(id)"},"reference":{"accountId":"\(account)","conversationId":"\(thread)"},
+            "fields":{"receivedAtMs":\(MailDatabase.nowMs),"roles":[\(roles)]}}
+            """
+        try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: account, in: $0) }
+    }
+
+    /// A window that shows a list with these conversations selected.
+    private func window(_ place: Place = .mailbox(.inbox), search: String = "", select ids: String...) async throws -> WindowModel {
+        let window = WindowModel(app: app)
+        window.place = place
+        window.searchText = search
+        window.observe()
+        func found() -> [ThreadID] { window.rows.map(\.id).filter { ids.contains($0.threadId) } }
+        for _ in 0..<100 where found().count < ids.count { try await Task.sleep(for: .milliseconds(20)) }
+        window.selection = Set(found())
+        try #require(window.selectedThreads.count == ids.count)
+        return window
+    }
+
+    private func changes(_ count: Int = 1) async throws -> [Waiting] {
+        for _ in 0..<50 where try await waiting().count < count { try await Task.sleep(for: .milliseconds(20)) }
+        return try await waiting()
+    }
+    private typealias Waiting = (change: Change, targets: [String])
+    private func waiting() async throws -> [Waiting] {
+        try await db.pool.read { try NollaCore.Operation.fetchAll($0, sql: "SELECT * FROM operation ORDER BY seq").map { ($0.change, $0.targets) } }
+    }
+
+    @Test func moveOffersOnlyWhatEveryMailboxHas() async throws {
+        try await add("1", thread: "t1")
+        try await add("2", account: "b", thread: "t2")
+        #expect(try await window(select: "t1").labelsToMoveTo == ["Both", "Only a"])
+        #expect(try await window(select: "t1", "t2").labelsToMoveTo == ["Both"])
+    }
+
+    @Test func moveToALabelTheMailboxLacksLeavesTheMailOpen() async throws {
+        try await add("1", thread: "t1")
+        let window = try await window(select: "t1")
+        window.move(toLabel: "Only b")
+        #expect(window.selection.count == 1 && app.toast?.isError == true)
+        #expect(try await waiting().isEmpty)
+        window.move(toLabel: "Only a")
+        #expect(try await changes(2).map(\.change) == [.label(id: "only-a", present: true), .archive])
+    }
+
+    @Test func archivedMailCanBeSnoozedFromASearch() async throws {
+        try await add("1", thread: "t1", roles: "")
+        try await window(search: "newer_than:1d", select: "t1").snooze(until: .now + 3600)
+        #expect(try await changes().map(\.targets) == [["1"]])
+    }
+
+    /// Of a conversation in the inbox, only what is there: older messages stay in the archive.
+    @Test func snoozeTakesWhatIsInTheInbox() async throws {
+        try await add("1", thread: "t1", roles: "")
+        try await add("2", thread: "t1")
+        try await window(select: "t1").snooze(until: .now + 3600)
+        #expect(try await changes().map(\.targets) == [["2"]])
+    }
+
+    @Test func mailThatCannotBeSnoozedStaysOpen() async throws {
+        try await add("1", thread: "t1", roles: "\"trash\"")
+        let window = try await window(.mailbox(.trash), select: "t1")
+        window.snooze(until: .now + 3600)
+        #expect(window.selection.count == 1 && app.toast?.isError == true)
+        #expect(try await waiting().isEmpty)
+    }
+}

@@ -56,7 +56,7 @@ final class AppModel {
     }
 
     /// For tests.
-    init(service: MailService) { self.service = service }
+    init(service: MailService, accounts: [MailDatabase.AccountState] = []) { (self.service, self.accounts) = (service, accounts) }
 
     // MARK: Session
 

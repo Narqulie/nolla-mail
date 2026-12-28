@@ -459,12 +459,24 @@ final class WindowModel {
     }
 
     func snooze(until date: Date) {
-        let threads = selectedThreads
-        let messages = threads.flatMap(\.messages).filter { !$0.draft && !$0.trash && !$0.spam && ($0.inbox || place != .mailbox(.inbox)) }
+        // Of a conversation that is in the inbox, only what is there. The rest stays where it is.
+        let messages = selectedThreads.flatMap { thread in
+            let mail = thread.messages.filter { !$0.draft && !$0.trash && !$0.spam && (!$0.sent || $0.inbox) }
+            return mail.contains(where: \.inbox) ? mail.filter(\.inbox) : mail
+        }
+        guard !messages.isEmpty else { return app.show(Toast(text: "This mail cannot be snoozed.", isError: true)) }
         advance()
-        app.perform(.snooze(untilMs: Int64(date.timeIntervalSince1970 * 1000)), on: messages.filter { !$0.sent || $0.inbox },
+        app.perform(.snooze(untilMs: Int64(date.timeIntervalSince1970 * 1000)), on: messages,
                     title: "Snoozed until \(date.formatted(.dateTime.weekday().hour().minute()))")
     }
+
+    /// The labels that all mailboxes of the selection have, so that what is done with one reaches all of it.
+    func sharedLabels(hidden: Bool) -> [String] {
+        let ids = Set(selectedThreads.map(\.id.accountId))
+        let each = app.accounts.filter { ids.contains($0.id) }.map { Set($0.labels.filter { $0.isUserLabel && (hidden || !$0.isHidden) }.map(\.name)) }
+        return each.dropFirst().reduce(each.first ?? []) { $0.intersection($1) }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    var labelsToMoveTo: [String] { sharedLabels(hidden: false) }
 
     /// Whether the selected conversations carry a label: all, none, or nil for some.
     func hasLabel(_ name: String) -> Bool? {
@@ -495,6 +507,7 @@ final class WindowModel {
             }
             steps.append(Step(.archive, messages.filter(\.inbox)))
         }
+        guard steps.contains(where: { !$0.messages.isEmpty }) else { return app.show(Toast(text: "This mail cannot be moved to \(name).", isError: true)) }
         advance()
         app.perform(steps, toast: "Moved to \(name)", name: "Move")
     }
@@ -508,24 +521,28 @@ final class WindowModel {
     // MARK: Labels and tabs
 
     /// The name to offer for a new label, when nothing has it yet.
-    func newLabel(_ text: String) -> String? {
+    func newLabel(_ text: String, apply: Bool) -> String? {
         let name = text.trimmingCharacters(in: .whitespaces)
-        let taken = app.accounts.contains { $0.labels.contains { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame } }
-        return name.isEmpty || taken ? nil : name
+        return name.isEmpty || accountsLacking(name, apply: apply).isEmpty ? nil : name
     }
 
-    /// Makes a label in the accounts of the selection, or of the window.
+    /// The accounts of the selection, or the first of the window, without a label of this name.
+    private func accountsLacking(_ name: String, apply: Bool) -> Set<String> {
+        let ids = apply ? Set(selectedThreads.map(\.id.accountId)) : Set(accounts.prefix(1).map(\.id))
+        return ids.filter { id in !(app.accounts.first { $0.id == id }?.labels ?? []).contains { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame } }
+    }
+
+    /// Makes a label where it is missing, and puts it on the selection.
     func createLabel(_ name: String, apply: Bool) {
         guard let service = app.service else { return }
-        let picked = Set(selection.map(\.accountId))
-        let ids = apply && !picked.isEmpty ? picked : Set((accounts.first.map { [$0.id] }) ?? [])
+        let missing = accountsLacking(name, apply: apply)
         let messages = Dictionary(grouping: selectedThreads.flatMap(\.messages).filter { !$0.draft }, by: \.accountId)
         Task {
             do {
-                for account in ids {
-                    try await service.createLabel(name, account: account)
-                    guard apply, let label = try await service.labelId(name, account: account) else { continue }
-                    app.perform(.label(id: label, present: true), on: messages[account] ?? [], title: "Labelled \(name)")
+                for account in missing { try await service.createLabel(name, account: account) }
+                for (account, messages) in messages where apply {
+                    guard let label = try await service.labelId(name, account: account) else { continue }
+                    app.perform(.label(id: label, present: true), on: messages, title: "Labelled \(name)")
                 }
                 if !apply { app.show(Toast(text: "Created the label \(name)")) }
             } catch { app.show(error) }

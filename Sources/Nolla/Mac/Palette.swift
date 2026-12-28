@@ -33,7 +33,7 @@ struct Palette: View {
         for name in model.labels { all.append(Command(title: "Go to Label \(name)", icon: "tag") { go(.label(name)) }) }
         if !model.selection.isEmpty {
             for (title, date) in SnoozePanel.choices() { all.append(Command(title: "Snooze until \(title)", icon: "clock") { model.snooze(until: date) }) }
-            for name in model.labels { all.append(Command(title: "Move to \(name)", icon: "folder") { model.move(toLabel: name) }) }
+            for name in model.labelsToMoveTo { all.append(Command(title: "Move to \(name)", icon: "folder") { model.move(toLabel: name) }) }
         }
         all.append(Command(title: "Search Options", icon: "slider.horizontal.3", hint: "⌥⌘F") { model.searchOptionsOpen = true })
         all.append(Command(title: "New Tab", icon: "plus.rectangle.on.rectangle") { model.editingTab = TabDraft(accountId: model.accountId) })

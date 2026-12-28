@@ -65,23 +65,20 @@ struct LabelPanel: View {
     @FocusState private var focused: Bool
 
     private var names: [String] {
-        let accounts = Set(model.selectedThreads.map(\.id.accountId))
-        let all = Set(model.app.accounts.filter { accounts.contains($0.id) }.flatMap { $0.labels.filter(\.isUserLabel).map(\.name) })
-        return all.filter { filter.isEmpty || $0.localizedStandardContains(filter) }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        model.sharedLabels(hidden: true).filter { filter.isEmpty || $0.localizedStandardContains(filter) }
     }
 
     var body: some View {
         VStack(spacing: 8) {
             TextField("Find a label", text: $filter).textFieldStyle(.roundedBorder).focused($focused)
                 .onSubmit { if let first = names.first { model.toggleLabel(first); model.panel = nil } }
-            if let new = model.newLabel(filter) {
+            if let new = model.newLabel(filter, apply: true) {
                 Button("Create “\(new)”", systemImage: "plus") {
                     model.panel = nil
                     model.createLabel(new, apply: true)
                 }.linkButton().frame(maxWidth: .infinity, alignment: .leading)
             } else if names.isEmpty {
-                Text(filter.isEmpty ? "This account has no labels." : "No label matches.").foregroundStyle(.secondary).padding(.vertical, 12)
+                Text(filter.isEmpty ? "There are no labels to choose." : "No label matches.").foregroundStyle(.secondary).padding(.vertical, 12)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -119,7 +116,7 @@ struct MovePanel: View {
     private var choices: [(name: String, run: () -> Void)] {
         let all: [(name: String, run: () -> Void)] = usesFolders
             ? (folders ?? []).map { folder in (folder.displayName, { model.move(to: folder, account: account!.id) }) }
-            : model.labels.map { name in (name, { model.move(toLabel: name) }) }
+            : model.labelsToMoveTo.map { name in (name, { model.move(toLabel: name) }) }
         return all.filter { filter.isEmpty || $0.name.localizedStandardContains(filter) }
     }
 

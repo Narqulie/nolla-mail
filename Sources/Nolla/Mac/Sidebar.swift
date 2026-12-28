@@ -38,7 +38,7 @@ struct Sidebar: View {
         .alert("New Label", isPresented: $naming) {
             TextField("Name", text: $name)
             Button("Create") {
-                if let new = model.newLabel(name) { model.createLabel(new, apply: false) }
+                if let new = model.newLabel(name, apply: false) { model.createLabel(new, apply: false) }
                 name = ""
             }
             Button("Cancel", role: .cancel) { name = "" }
