@@ -326,8 +326,9 @@ public actor Engine {
             try saved.update(db)
             // After a complete listing, mail in its range that it did not mention is gone from the mailbox.
             // Only the single-stream (Gmail) case can tell, since a folder listing says nothing of other folders.
+            // Gmail leaves spam and the trash out of it.
             if done, !stuck, saved.kind == "account" {
-                try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND syncedAt < ? AND receivedAt >= ?",
+                try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND syncedAt < ? AND receivedAt >= ? AND spam = 0 AND trash = 0",
                                arguments: [id, saved.scanStarted, result.nextPage == nil ? 0 : (oldest ?? cutoff)])
             }
         }

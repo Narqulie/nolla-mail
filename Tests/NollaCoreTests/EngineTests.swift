@@ -327,7 +327,33 @@ private final class Events: @unchecked Sendable {
             path.hasSuffix("changes") ? (200, Self.noChanges)
                 : path.hasSuffix("bootstrap") ? (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":null}"#) : (409, #"{"status":"reset_required"}"#)
         }
-        #expect(made.filter { $0.what == "bootstrap" }.count <= 6)
+        #expect((2...6).contains(made.filter { $0.what == "bootstrap" }.count))
+    }
+
+    /// What a full listing does not mention is gone from the mailbox. It says nothing of mail older than it reached,
+    /// nor of spam and trash, which Gmail leaves out.
+    @Test(arguments: [false, true]) func aListingRemovesOnlyWhatIsGone(reachesTheEnd: Bool) async throws {
+        let now = MailDatabase.nowMs, day: Int64 = 86_400_000
+        func patch(_ id: String, daysOld: Int64, roles: String = "\"inbox\"") -> String {
+            #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(now - daysOld * day),"roles":[\#(roles)]}}"#
+        }
+        let known = [patch("listed", daysOld: 1), patch("gone", daysOld: 2), patch("ancient", daysOld: 800),
+                     patch("spam", daysOld: 2, roles: "\"spam\""), patch("trash", daysOld: 2, roles: "\"trash\"")]
+        try await db.pool.write { [db] in
+            try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data("[\(known.joined(separator: ","))]".utf8)), bodies: [], account: "a", in: $0)
+            try $0.execute(sql: "UPDATE message SET syncedAt = 1")
+            try $0.execute(sql: "UPDATE stream SET scanned = 0")
+        }
+        let page = [patch("listed", daysOld: 1), patch("oldest", daysOld: 400)].joined(separator: ",")
+        let engine = engine { _, path in
+            if path.hasSuffix("scopes") { return (200, #"{"scopes":[],"nextPage":null}"#) }
+            if path.hasSuffix("bootstrap") { return (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":{"streamId":"s","generation":"nolla","checkpoint":"c"}}"#) }
+            return path.hasSuffix("changes") ? (200, Self.noChanges) : (200, #"{"changes":[\#(page)],"requiredHydration":[],"nextPage":\#(reachesTheEnd ? "null" : "\"p2\"")}"#)
+        }
+        for _ in 0..<4 { _ = try await engine.step() }
+        #expect(StubServer.requests(host).filter { $0 == "POST enumeration" }.count == 1)
+        let left = try await db.pool.read { try String.fetchSet($0, sql: "SELECT id FROM message") }
+        #expect(left == Set(["listed", "oldest", "spam", "trash"] + (reachesTheEnd ? [] : ["ancient"])))
     }
 
     @Test func aLongListingStaysWithinItsShare() async throws {
