@@ -18,6 +18,7 @@ struct ThreadView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(translation?.subject.isEmpty == false ? translation!.subject : thread.subject.isEmpty ? "(no subject)" : thread.subject)
                             .font(Style.title(22)).textSelection(.enabled)
+                        if model.accountId == nil { AccountTag(accountId: thread.id.accountId) }
                         if let translation {
                             HStack(spacing: 8) {
                                 let name = Locale.current.localizedString(forLanguageCode: translation.language) ?? translation.language

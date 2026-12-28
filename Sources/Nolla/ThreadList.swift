@@ -277,6 +277,7 @@ struct ThreadRow: View {
                 }
                 Text(thread.subject.isEmpty ? "(no subject)" : thread.subject).lineLimit(1)
                 HStack(spacing: 5) {
+                    if model.accountId == nil { AccountTag(accountId: thread.id.accountId) }
                     ForEach(labels.prefix(2)) { label in
                         Text(label.name).font(.caption2).lineLimit(1).padding(.horizontal, 6).padding(.vertical, 1)
                             .background((Color(hex: label.color?.backgroundColor) ?? .secondary).opacity(0.22), in: .capsule)

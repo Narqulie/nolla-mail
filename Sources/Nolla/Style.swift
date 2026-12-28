@@ -22,6 +22,28 @@ enum Style {
     }
 }
 
+/// Which of the user's accounts mail is in, for lists that mix them.
+struct AccountTag: View {
+    let accountId: String
+    @Environment(AppModel.self) private var app
+    /// In the order of the accounts, so that neighbours differ. Blue is for unread mail.
+    private static let colors: [Color] = [.orange, .mint, .pink, .yellow, .purple, .green]
+
+    var body: some View {
+        if app.accounts.count > 1, let place = app.accounts.firstIndex(where: { $0.id == accountId }) {
+            let email = app.accounts[place].account.email, name = Address.shortNames(of: app.accounts.map(\.account.email))[email] ?? email
+            HStack(spacing: 4) {
+                Circle().fill(Self.colors[place % Self.colors.count]).frame(width: 6, height: 6)
+                Text(name.count > 20 ? name.prefix(19) + "…" : name)
+            }
+            .font(.caption2).lineLimit(1).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay { Capsule().strokeBorder(.tertiary) }
+            .help(email).accessibilityElement(children: .ignore).accessibilityLabel("In \(email)")
+        }
+    }
+}
+
 extension View {
     /// A piece of content.
     func card() -> some View {

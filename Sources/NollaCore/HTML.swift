@@ -142,6 +142,19 @@ public enum HTML {
 }
 
 /// "Ada Lovelace <ada@example.com>" taken apart.
+public extension Address {
+    /// The shortest names that tell addresses apart: what stands before the @, or the place, or all of it.
+    static func shortNames(of emails: [String]) -> [String: String] {
+        func names(_ part: (String) -> Substring?) -> [String: String]? {
+            let all = emails.compactMap { email in part(email).map { (email, String($0)) } }
+            guard all.count == emails.count, Set(all.map { $0.1.lowercased() }).count == emails.count else { return nil }
+            return Dictionary(uniqueKeysWithValues: all)
+        }
+        return names { $0.split(separator: "@").first } ?? names { $0.split(separator: "@").last?.split(separator: ".").first }
+            ?? Dictionary(emails.map { ($0, $0) }) { first, _ in first }
+    }
+}
+
 public struct Address: Hashable, Sendable {
     public var name: String
     public var email: String

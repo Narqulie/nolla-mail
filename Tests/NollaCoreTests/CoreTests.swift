@@ -128,6 +128,12 @@ private extension Filter {
         #expect(try await threads(db, .typed("hello")) == ["t1"])
     }
 
+    @Test func accountsGetTheShortestNamesThatDiffer() {
+        #expect(Address.shortNames(of: ["ada@x.fi", "work@y.fi"]) == ["ada@x.fi": "ada", "work@y.fi": "work"])
+        #expect(Address.shortNames(of: ["ada@gmail.com", "ada@home.dev"]) == ["ada@gmail.com": "gmail", "ada@home.dev": "home"])
+        #expect(Address.shortNames(of: ["ada@x.fi", "bo@x.fi", "ada@y.fi"])["bo@x.fi"] == "bo@x.fi")
+    }
+
     @Test func lettersWrittenAsCodesAreRead() {
         #expect(HTML.plainText("<p>&Auml;ij&auml;l&auml; &#228;&#xE4;&#xe4; &euro;5 &amp;auml; &ouml&nbsp;&nosuch; & &#0; &#99999999;</p>") == "Äijälä äää €5 &auml; &ouml &nosuch; & &#0; &#99999999;")
         // Newsletters fill the preview with these, which nobody can see.
