@@ -86,6 +86,16 @@ import Testing
         #expect(try await changes().map(\.targets) == [["2"]])
     }
 
+    /// The account is remembered between starts, and can be gone by the next one.
+    @Test func aWindowLeavesAnAccountThatIsGone() async throws {
+        try await add("1", thread: "t1")
+        let window = WindowModel(app: app)
+        window.show(account: "gone")
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.accountId == nil && window.threads.count == 1)
+    }
+
     /// Gmail's listing leaves the trash out, so nothing else would ever bring this message here.
     @Test func openingTheTrashAsksTheServerForItsMail() async throws {
         try await app.service?.startOffline()

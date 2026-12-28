@@ -279,6 +279,8 @@ final class WindowModel {
     /// Follows the database for the current list and the unread numbers.
     func observe() {
         guard let database = app.service?.database else { return }
+        // The account of the last time can have left the server since.
+        if accountId != nil, accounts.isEmpty, !app.accounts.isEmpty { return show(account: nil) }
         var query = query(tab: openTab)
         query.keep = keep
         if showsBundles {
