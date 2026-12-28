@@ -242,19 +242,26 @@ public final class MailService: Sendable {
     func wake(_ account: String) async { await engines.all[account]?.wake(check: true) }
 
     /// Takes a file out of a draft. Without the id from `attach`, as in a draft that was opened again, it is found by its name.
+    /// Returning means that the draft does not have it.
     public func removeFile(id: String?, name: String, size: Int, contentId: String?, draft: String, account: String) async throws {
         struct Files: Decodable {
             struct File: Decodable { var id, filename: String; var size: Int; var contentId: String? }
             var attachments: [File]
         }
         let path = "/api/user/drafts/\(draft.urlPath)/attachments"
-        var id = id
-        if id == nil {
-            let files: Files = try await server.get(path, account: account), named = files.attachments.filter { $0.filename == name }
-            id = (files.attachments.first { contentId != nil && $0.contentId == contentId } ?? named.first { $0.size == size } ?? (named.count == 1 ? named[0] : nil))?.id
+        func files() async throws -> [Files.File] { (try await server.get(path, account: account) as Files).attachments }
+        guard let id else {
+            let all = try await files(), named = all.filter { $0.filename == name }
+            guard let found = all.first(where: { contentId != nil && $0.contentId == contentId }) ?? named.first(where: { $0.size == size }) ?? (named.count == 1 ? named[0] : nil) else {
+                throw MailError.server("It was not found in the draft.")
+            }
+            _ = try await server.data("DELETE", path + "/\(found.id.urlPath)", account: account)
+            return
         }
-        guard let id else { throw MailError.server("It was not found in the draft.") }
-        _ = try await server.data("DELETE", path + "/\(id.urlPath)", account: account)
+        do { _ = try await server.data("DELETE", path + "/\(id.urlPath)", account: account) } catch {
+            // An earlier try may have done it, and only its answer was lost.
+            guard let left = try? await files(), !left.contains(where: { $0.id == id }) else { throw error }
+        }
     }
 
     static let directUploadLimit = 3 * 1024 * 1024
@@ -262,15 +269,16 @@ public final class MailService: Sendable {
 
     /// Adds a file to a mailbox draft and returns its id there. The draft, not this app, keeps it. With a content id it is an image in the text.
     @discardableResult
-    public func attach(_ data: Data, filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws -> String {
-        let id = UUID().uuidString.lowercased()
+    public func attach(_ data: Data, id: String = UUID().uuidString.lowercased(), filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws -> String {
         var file = ["id": id, "filename": filename, "mimeType": mimeType,
                     "disposition": contentId == nil ? "attachment" : "inline"]
         file["contentId"] = contentId
         let path = "/api/user/drafts/\(draft.urlPath)/attachments"
         if data.count < Self.directUploadLimit {
-            _ = try await server.data("POST", path, account: account, query: file.merging(["size": "\(data.count)"]) { $1 }, body: data, headers: ["Content-Type": mimeType])
-            return id
+            struct Added: Decodable { var attachmentId: String? }
+            let answer = try await server.data("POST", path, account: account, query: file.merging(["size": "\(data.count)"]) { $1 }, body: data, headers: ["Content-Type": mimeType])
+            // Gmail keeps the id it is given. Outlook has its own.
+            return (try? JSONDecoder().decode(Added.self, from: answer))?.attachmentId ?? id
         }
         struct Upload: Decodable {
             struct Part: Decodable {

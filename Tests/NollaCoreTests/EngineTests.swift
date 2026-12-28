@@ -18,6 +18,8 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     static func requests(_ host: String) -> [String] { lock.withLock { log[host] ?? [] } }
     /// The mailbox a request is for, inside an answer.
     static var account: String { Thread.current.threadDictionary["account"] as? String ?? "" }
+    /// The part of an address after the question mark, inside an answer.
+    static var query: [String: String] { Thread.current.threadDictionary["query"] as? [String: String] ?? [:] }
     /// The JSON of a request, inside an answer.
     static var body: JSON { Thread.current.threadDictionary["body"] as? JSON ?? .null }
     nonisolated(unsafe) private static var bodies: [String: [(what: String, body: Data)]] = [:]
@@ -35,6 +37,7 @@ final class StubServer: URLProtocol, @unchecked Sendable {
             let body = request.httpBodyStream.map(Self.read)
             if let body { Self.bodies[host, default: []].append(("\(method) \(url.lastPathComponent)", body)) }
             Thread.current.threadDictionary["account"] = request.value(forHTTPHeaderField: "X-Email-Account-ID")
+            Thread.current.threadDictionary["query"] = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
             Thread.current.threadDictionary["body"] = body.flatMap { try? JSONDecoder().decode(JSON.self, from: $0) }
             return Self.answers[host]
         }

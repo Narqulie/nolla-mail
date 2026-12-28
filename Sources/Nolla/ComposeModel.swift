@@ -37,7 +37,8 @@ final class ComposeModel {
 
     /// What it takes to open a message again.
     private struct Kept: Codable {
-        struct File: Codable { var name: String; var size: Int; var contentId: String? }
+        /// `id` is the one in the draft, when it is known. `removed` means the draft may still have it, against the user's wish.
+        struct File: Codable { var name: String; var size: Int; var contentId, id: String?; var removed: Bool? }
         var request: ComposeRequest
         var to, cc, bcc, subject, html, signature, quote: String
         var alias: SendAs?
@@ -94,6 +95,8 @@ final class ComposeModel {
     @ObservationIgnored private var pictures: Set<String> = []
     /// The ids of files in the draft, by the ids here.
     @ObservationIgnored private var fileIds: [UUID: String] = [:]
+    /// Files the user has taken out, until the server confirms that the draft does not have them any more.
+    @ObservationIgnored private var removing: [File] = []
     @ObservationIgnored private var draftId: String?
     @ObservationIgnored private var draftMessageIds: Set<String> = []
     @ObservationIgnored private var dirty = false
@@ -116,7 +119,7 @@ final class ComposeModel {
 
     var attached: [File] { files.filter { $0.contentId == nil } }
     /// The files of a message are in its draft, which cannot take them to another account.
-    private var accountLocked: Bool { request.message != nil || !files.isEmpty }
+    private var accountLocked: Bool { request.message != nil || !files.isEmpty || !removing.isEmpty }
 
     /// A reply or an opened draft stays in its account, but can still go out from an alias.
     var senders: [Sender] {
@@ -181,11 +184,12 @@ final class ComposeModel {
             return
         }
         // A kept message brings the ones that were in its text before, too.
-        pictures = Set(RichText.contentIds(in: text)).union(request.kept == nil ? [] : Array(images.keys))
+        pictures = Set(RichText.contentIds(in: text)).union(request.kept == nil ? [] : files.compactMap(\.contentId).filter { $0.hasSuffix(Self.ownPicture) })
         // Text that came along is not saved anywhere yet.
         dirty = !request.text.isEmpty
         ready = true
         edited(request.kept != nil)
+        removing.forEach(erase)
     }
 
     private func open(_ message: KeptMessage) async throws {
@@ -196,7 +200,11 @@ final class ComposeModel {
         (to, cc, bcc, subject, quote) = (kept.to, kept.cc, kept.bcc, kept.subject, kept.quote)
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(kept.html, images: images)
-        files = kept.files.map { File(name: $0.name, size: $0.size, contentId: $0.contentId) }
+        for file in kept.files {
+            let known = File(name: file.name, size: file.size, contentId: file.contentId)
+            fileIds[known.id] = file.id
+            if file.removed == true { removing.append(known) } else { files.append(known) }
+        }
         (sendAt, remindAt) = (kept.sendAt, kept.remindAt)
         await loadIdentity(preferring: [])
         (alias, signature) = (kept.alias ?? alias, kept.signature)
@@ -330,7 +338,8 @@ final class ComposeModel {
         do {
             let kept = Kept(request: request, to: to, cc: cc, bcc: bcc, subject: subject, html: RichText.html(text), signature: signature, quote: quote,
                             alias: alias, sendAt: sendAt, remindAt: remindAt, draftId: draftId, draftMessageIds: draftMessageIds,
-                            files: files.filter { !$0.uploading }.map { .init(name: $0.name, size: $0.size, contentId: $0.contentId) })
+                            files: files.filter { !$0.uploading }.map { .init(name: $0.name, size: $0.size, contentId: $0.contentId, id: fileIds[$0.id]) }
+                                + removing.map { .init(name: $0.name, size: $0.size, contentId: $0.contentId, id: fileIds[$0.id], removed: true) })
             let new = Set(RichText.contentIds(in: text)).subtracting(keptImages)
             try database.keep(KeptMessage(id: sessionId, accountId: accountId, subject: subject, content: JSONEncoder().encode(kept)),
                               images: images.filter { new.contains($0.key) })
@@ -369,7 +378,7 @@ final class ComposeModel {
                 try await store(service)
                 note = "Draft saved"
                 // The copy on this Mac may already hold newer text, which a later save is waiting to send.
-                if !dirty, number == saves { forget() }
+                if !dirty, number == saves, removing.isEmpty { forget() }
             } catch {
                 if number == saves { dirty = true }
                 note = "Draft not saved: \(error.localizedDescription)"
@@ -387,7 +396,7 @@ final class ComposeModel {
             let account = accountId
             Task { do { try await service.discardDraft(draftId, account: account) } catch { app.show(error) } }
         }
-        (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
+        (sessionId, draftId, draftMessageIds, removing) = (UUID().uuidString.lowercased(), nil, [], [])
     }
 
     /// Writes the draft to the mailbox, as a new one when the old one is gone or its message went out after all.
@@ -402,7 +411,7 @@ final class ComposeModel {
         }
         if saved == nil || saved?.sessionSent == true {
             let old = sessionId
-            (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
+            (sessionId, draftId, draftMessageIds, removing) = (UUID().uuidString.lowercased(), nil, [], [])
             if files.contains(where: { !$0.uploading }) {
                 files.removeAll { !$0.uploading }
                 app.show(Toast(text: "This is a new message now, without the earlier files. Attach them again if you need them.", isError: true))
@@ -421,7 +430,7 @@ final class ComposeModel {
         closed = true
         guard saving else { return app.composing.removeAll { $0 === self } }
         // While the window was open, Undo could have brought them back.
-        dropUnusedPictures()
+        takeOutUnwanted()
         keep()
         Task {
             try? await save()
@@ -499,10 +508,13 @@ final class ComposeModel {
         if let data = withoutPlace(data, name: name) { attach(data, name: name, type: type) }
     }
 
+    /// The end of the content ids that Nolla gives.
+    private static let ownPicture = "@nolla"
+
     /// Puts an image into the draft for use in the text, and returns the id the text refers to it by.
     func attachImage(_ data: Data, name: String, type: String) -> String? {
         guard let data = withoutPlace(data, name: name) else { return nil }
-        let id = "\(UUID().uuidString.lowercased())@nolla"
+        let id = UUID().uuidString.lowercased() + Self.ownPicture
         images[id] = data
         pictures.insert(id)
         return attach(name: name, type: type, size: data.count, contentId: id) { data } ? id : nil
@@ -516,18 +528,32 @@ final class ComposeModel {
         }
         let file = File(name: name, size: size, contentId: contentId, uploading: true)
         files.append(file)
+        // Known before the upload, so that the file can be found also when the answer is lost.
+        fileIds[file.id] = file.id.uuidString.lowercased()
         let previous = lastSave
         // Uploads change the draft too, so they wait their turn with the saves.
         let task = Task {
             defer { finish() }
             _ = try? await previous?.value
             guard let service = app.service else { throw MailError.signedOut }
+            /// The user has taken it out before it was sent anywhere.
+            @MainActor func isUnwanted() -> Bool {
+                guard !files.contains(where: { $0.id == file.id }) else { return false }
+                removing.removeAll { $0.id == file.id }
+                return true
+            }
             do {
+                guard !isUnwanted() else { return }
                 if draftId == nil { try await store(service) }
-                fileIds[file.id] = try await service.attach(try await read(), filename: name, mimeType: type, contentId: contentId, draft: draftId!, account: accountId)
+                let data = try await read()
+                guard !isUnwanted() else { return }
+                guard let draftId else { throw MailError.draftGone }
+                fileIds[file.id] = try await service.attach(data, id: fileIds[file.id]!, filename: name, mimeType: type, contentId: contentId, draft: draftId, account: accountId)
                 if let index = files.firstIndex(where: { $0.id == file.id }) { files[index].uploading = false }
             } catch {
                 files.removeAll { $0.id == file.id }
+                // The server may have it and only its answer was lost.
+                if Self.isAway(error), draftId != nil, !removing.contains(where: { $0.id == file.id }) { removing.append(file) }
                 if request.kind == .forward { incomplete = true }
                 app.show(Toast(text: "\(name) was not attached: \(error.localizedDescription)", isError: true))
                 throw error
@@ -540,26 +566,47 @@ final class ComposeModel {
     /// Takes a file out of the message, also while it is on its way to the draft.
     func remove(_ file: File) {
         files.removeAll { $0.id == file.id }
+        removing.append(file)
         edited(true)
+        erase(file)
+    }
+
+    /// Asks the server to take a file out of the draft.
+    private func erase(_ file: File) {
         let previous = lastSave
         lastSave = Task {
             _ = try? await previous?.value
-            let id = fileIds[file.id]
-            // A file that did not arrive is not there to be removed.
-            guard let draftId, let service = app.service, id != nil || !file.uploading else { return }
-            do { try await service.removeFile(id: id, name: file.name, size: file.size, contentId: file.contentId, draft: draftId, account: accountId) } catch {
-                var back = file
-                back.uploading = false
-                files.append(back)
+            @MainActor func settle() { removing.removeAll { $0.id == file.id } }
+            // Done meanwhile, or wanted again.
+            guard removing.contains(where: { $0.id == file.id }) else { return }
+            guard let draftId else { return settle() }
+            guard let service = app.service else { throw MailError.signedOut }
+            do {
+                try await service.removeFile(id: fileIds[file.id], name: file.name, size: file.size, contentId: file.contentId, draft: draftId, account: accountId)
+                settle()
+            } catch MailError.draftGone { settle() } catch {
+                // It is shown again, so the user can decide. A picture has nothing to show, and a closed window nobody to look at it.
+                if file.contentId == nil, !closed {
+                    settle()
+                    var back = file
+                    back.uploading = false
+                    files.append(back)
+                }
                 app.show(Toast(text: "\(file.name) could not be removed: \(error.localizedDescription)", isError: true))
                 throw error
             }
         }
     }
 
-    /// A picture deleted from the text is still a file of the draft, and would go out as an attachment.
-    private func dropUnusedPictures() {
-        let unused = pictures.subtracting(RichText.contentIds(in: text)).filter { !(quote + signature).contains("cid:\($0)") }
+    /// Takes out what must not go along: pictures deleted from the text, which are still files of the draft and would go
+    /// out as attachments, and files that could not be removed before.
+    private func takeOutUnwanted() {
+        let shown = Set(RichText.contentIds(in: text)), wanted = removing.filter { $0.contentId.map(shown.contains) == true }
+        // Undo has brought these back into the text.
+        removing.removeAll { file in wanted.contains { $0.id == file.id } }
+        files += wanted
+        removing.forEach(erase)
+        let unused = pictures.subtracting(shown).filter { !(quote + signature).contains("cid:\($0)") }
         for file in files { if let id = file.contentId, unused.contains(id) { remove(file) } }
     }
 
@@ -592,7 +639,7 @@ final class ComposeModel {
         }
         if let sendAt, sendAt < .now { return fail("The time to send has passed. Choose a new one.") }
         if let remindAt, remindAt <= sendAt ?? .now { return fail("The reminder has to come after the message is sent.") }
-        dropUnusedPictures()
+        takeOutUnwanted()
         let expected = files.count, session = sessionId
         saveTimer?.cancel()
         do {
@@ -601,6 +648,8 @@ final class ComposeModel {
             if draftId != nil || timed { dirty = true }
             _ = try? await lastSave?.value
             guard files.count == expected, !files.contains(where: \.uploading), !(unattended && incomplete) else { return false }
+            // The draft itself goes out then, with everything that is in it. Why a file is still there has been said.
+            guard removing.isEmpty || (files.isEmpty && !timed && request.kind != .draft) else { return false }
             let missing = Set(RichText.contentIds(in: text)).subtracting(files.compactMap(\.contentId))
             guard missing.isEmpty else { return fail("An image in the text did not reach the server. Delete it and add it again.") }
             if draftId != nil || timed {
