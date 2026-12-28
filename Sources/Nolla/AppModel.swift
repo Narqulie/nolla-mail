@@ -117,6 +117,7 @@ final class AppModel {
                 Task { [weak self] in
                     do { for try await unsent in database.unsent().values(in: database.pool) { self?.unsent = unsent } } catch { self?.show(error) }
                 },
+                Task(priority: .utility) { try? await database.indexAgain() },
                 Task { [weak self] in for await event in service.events { self?.handle(event) } },
                 Task { [weak self] in
                     try? await service.startOffline()

@@ -113,10 +113,15 @@ private extension Filter {
         try await apply(db, patch("m1", fields()), bodies: [BodyObservation(key: .init(accountId: "a", messageId: "m1"), html: "<p>P&auml;&auml;t&ouml;s</p>")])
         try await db.pool.write { try $0.execute(sql: """
             INSERT OR REPLACE INTO messageText (rowid, subject, people, body) SELECT pk, '', '', 'P&auml;&auml;t&ouml;s' FROM message;
+            DROP TABLE toIndex;
             DELETE FROM grdb_migrations WHERE identifier = 'v5';
             """) }
         #expect(try await threads(db, .typed("päätös")) == [])
         try MailDatabase.migrator.migrate(db.pool)
+        // The start does not wait for it, and mail that changes meanwhile is no obstacle.
+        #expect(try await threads(db, .typed("päätös")) == [])
+        try await db.indexAgain()
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM toIndex") } == 0)
         #expect(try await threads(db, .typed("päätös")) == ["t1"])
         #expect(try await threads(db, .typed("hello")) == ["t1"])
     }
@@ -134,6 +139,7 @@ private extension Filter {
         try await apply(db, patch("m1", fields(labels: "\"L\"")), bodies: [BodyObservation(key: MessageKey(accountId: "a", messageId: "m1"), text: "needle")])
         try await db.enqueue(.archive, messages: ["m1"], account: "a")
         try db.keep(KeptMessage(id: "k", accountId: "a", subject: "", content: Data()), images: ["i": Data([1])])
+        try await db.pool.write { try $0.execute(sql: "INSERT INTO toIndex SELECT pk FROM message") }
         try await db.pool.write { try Stream(accountId: "a", streamId: "s", generation: "", kind: "", low: false).insert($0) }
         func filled() async throws -> [String] {
             try await db.pool.read { db in
@@ -141,7 +147,7 @@ private extension Filter {
                     .filter { try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \"\($0)\"")! > 0 }.sorted()
             }
         }
-        #expect(try await filled() == ["account", "body", "keptImage", "keptMessage", "message", "messageLabel", "messageText", "operation", "stream"])
+        #expect(try await filled() == ["account", "body", "keptImage", "keptMessage", "message", "messageLabel", "messageText", "operation", "stream", "toIndex"])
         try await db.eraseAll()
         #expect(try await filled().isEmpty)
     }

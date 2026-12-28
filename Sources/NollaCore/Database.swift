@@ -177,11 +177,12 @@ public final class MailDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE account ADD COLUMN identity TEXT")
         }
         migrator.registerMigration("v5") { db in
-            // Letters written as codes were not read before, so mail with an HTML body only is indexed again.
-            let rows = try Row.fetchCursor(db, sql: "SELECT pk, confirmed, html FROM message JOIN body ON messagePk = pk WHERE html IS NOT NULL AND text IS NULL")
-            while let row = try rows.next() {
-                try index(HTML.plainText(unpack(row["html"]) ?? ""), of: decode(row["confirmed"]), pk: row["pk"], in: db)
-            }
+            // Letters written as codes were not read before, so mail with an HTML body only is indexed again. That takes too
+            // long for the start of the app, and `indexAgain` does it later.
+            try db.execute(sql: """
+                CREATE TABLE toIndex (messagePk INTEGER PRIMARY KEY REFERENCES message ON DELETE CASCADE);
+                INSERT INTO toIndex SELECT messagePk FROM body WHERE html IS NOT NULL AND text IS NULL;
+                """)
         }
         return migrator
     }
@@ -465,6 +466,21 @@ public final class MailDatabase: Sendable {
                        arguments: [pk, Self.pack(body.html), Self.pack(body.text), try Self.encode(body.attachments ?? [])])
         try db.execute(sql: "DELETE FROM missingBody WHERE messagePk = ?", arguments: [pk])
         try Self.index(body.words ?? fields.preview, of: fields, pk: pk, in: db)
+    }
+
+    /// Works off the messages an update left to be indexed again, a few at a time. What is done stays done when the app quits.
+    public func indexAgain() async throws {
+        while try await pool.write({ db in
+            let rows = try Row.fetchAll(db, sql: "SELECT pk, confirmed, html FROM toIndex JOIN message ON pk = messagePk LEFT JOIN body USING (messagePk) ORDER BY receivedAt DESC LIMIT 20")
+            for row in rows {
+                try Self.index(HTML.plainText(Self.unpack(row["html"]) ?? ""), of: Self.decode(row["confirmed"]), pk: row["pk"], in: db)
+                try db.execute(sql: "DELETE FROM toIndex WHERE messagePk = ?", arguments: [row["pk"]])
+            }
+            return !rows.isEmpty
+        }) {
+            // Leaves room for the sync, and for the person reading.
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     private static func index(_ text: String, of fields: MessageFields, pk: Int64, in db: Database) throws {
