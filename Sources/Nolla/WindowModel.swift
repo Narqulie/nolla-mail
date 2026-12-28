@@ -10,7 +10,7 @@ enum Place: Hashable {
     case label(String)
     /// Messages the server will send later. They are not in the local store.
     case scheduled
-    /// Conversations the assistant pointed at.
+    /// Conversations the assistant or a notification pointed at.
     case picked([ThreadID])
 
     var title: String {
@@ -18,7 +18,7 @@ enum Place: Hashable {
         case .mailbox(let box): box.title
         case .label(let name): name
         case .scheduled: "Scheduled"
-        case .picked: "From the Assistant"
+        case .picked(let ids): ids.count == 1 ? "Conversation" : "From the Assistant"
         }
     }
 }
@@ -188,12 +188,27 @@ final class WindowModel {
     func reveal(_ ids: [ThreadID]) {
         func pick() { if !opensSelection, ids.count == 1 { open(ids[0]) } else { selection = Set(ids) } }
         if Set(ids).isSubset(of: rows.map(\.id)) { return pick() }
-        Task {
-            for id in ids { try? await app.service?.completeThread(id) }
+        guard let service = app.service else { return }
+        func turn() {
+            if accountId != nil, ids.contains(where: { $0.accountId != accountId }) { show(account: ids.count == 1 ? ids[0].accountId : nil) }
             searchText = ""
             place = .picked(ids)
             pick()
         }
+        Task {
+            var known = true
+            for id in ids where (try? await service.database.messages(in: id))?.isEmpty != false { known = false }
+            if known { turn() }
+            do { for id in ids { try await service.completeThread(id) } } catch { if !known { app.show(error) } }
+            if !known { turn() }
+        }
+    }
+
+    /// Opens the conversation of a notification. At the start it waits for the accounts.
+    func takePendingThread() {
+        guard let thread = app.pendingThread, !app.accounts.isEmpty else { return }
+        app.pendingThread = nil
+        reveal([thread])
     }
 
     func showInbox(tab: String) {
@@ -309,6 +324,9 @@ final class WindowModel {
             } catch {}
         }
     }
+
+    /// The window is closed. Left alone, its tasks would go on following the database.
+    func stop() { for task in [listTask, countTask, searchTask, readTask] { task?.cancel() } }
 
     func loadMore() {
         // Bundles can fold a long list into few rows, which would otherwise load it to its end.

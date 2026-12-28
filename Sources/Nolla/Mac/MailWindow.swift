@@ -55,12 +55,16 @@ struct MailWindow: View {
         .onAppear {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.observe()
-            takePendingThread()
+            model.takePendingThread()
         }
+        .onDisappear { model.stop() }
         // Tabs and labels arrive after the first sync, and change in the web app.
-        .onChange(of: app.accounts) { model.observe() }
+        .onChange(of: app.accounts) {
+            model.observe()
+            model.takePendingThread()
+        }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
-        .onChange(of: app.pendingThread) { takePendingThread() }
+        .onChange(of: app.pendingThread) { model.takePendingThread() }
     }
 
     private var subtitle: String {
@@ -90,19 +94,6 @@ struct MailWindow: View {
         }
     }
 
-    private func takePendingThread() {
-        guard let thread = app.pendingThread else { return }
-        app.pendingThread = nil
-        if model.accountId != nil, model.accountId != thread.accountId { model.show(account: thread.accountId) }
-        model.searchText = ""
-        model.place = .mailbox(.inbox)
-        if let all = model.tabs.first { model.show(tab: all) }
-        Task {
-            // The list has to hold the conversation before it can be selected.
-            for _ in 0..<20 where !model.threads.contains(where: { $0.id == thread }) { try? await Task.sleep(for: .milliseconds(100)) }
-            model.selection = [thread]
-        }
-    }
 }
 
 struct MailToolbar: ToolbarContent {

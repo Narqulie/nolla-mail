@@ -46,7 +46,10 @@ struct PhoneRoot: View {
             model.observe()
             takePendingThread()
         }
-        .onChange(of: app.accounts) { model.observe() }
+        .onChange(of: app.accounts) {
+            model.observe()
+            takePendingThread()
+        }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
         .onChange(of: app.pendingThread) { takePendingThread() }
         .onChange(of: model.opened) {
@@ -73,11 +76,8 @@ struct PhoneRoot: View {
     }
 
     private func takePendingThread() {
-        guard let thread = app.pendingThread else { return }
-        app.pendingThread = nil
-        composing = nil
-        if model.accountId != nil, model.accountId != thread.accountId { model.show(account: thread.accountId) }
-        model.reveal([thread])
+        if app.pendingThread != nil { composing = nil }
+        model.takePendingThread()
     }
 }
 

@@ -16,7 +16,7 @@ final class AssistantChat {
     /// Conversations archived from a card in this chat.
     private(set) var archived: Set<String> = []
 
-    @ObservationIgnored private unowned let window: WindowModel
+    @ObservationIgnored private let window: WindowModel
     @ObservationIgnored let chatId: String
     @ObservationIgnored private var replyId: String?
     @ObservationIgnored private var task: Task<Void, Never>?

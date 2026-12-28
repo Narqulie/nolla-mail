@@ -86,6 +86,33 @@ import Testing
         #expect(try await changes().map(\.targets) == [["2"]])
     }
 
+    /// A notification can be about mail that is folded into a bundle, kept out of the tab, or in another account.
+    @Test(arguments: [true, false]) func aNotificationOpensItsConversationAtOnce(onMac: Bool) async throws {
+        try await add("1", thread: "t1", roles: "")
+        let window = WindowModel(app: app, opensSelection: onMac)
+        window.show(account: "b")
+        window.searchText = "nothing"
+        app.pendingThread = ThreadID(accountId: "a", threadId: "t1")
+        window.takePendingThread()
+        // The server cannot be reached here, and nothing waits for it.
+        for _ in 0..<50 where window.openThread == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.openThread?.id.threadId == "t1" && app.pendingThread == nil && window.title == "Conversation")
+        #expect(onMac || window.opened?.threadId == "t1")
+        #expect(app.toast == nil)
+    }
+
+    @Test func aClosedWindowStopsFollowingTheMail() async throws {
+        try await add("1", thread: "t1")
+        let window = try await window(select: "t1")
+        window.stop()
+        try await add("2", thread: "t2")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(window.threads.count == 1)
+        window.observe()
+        for _ in 0..<50 where window.threads.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.threads.count == 2)
+    }
+
     /// The account is remembered between starts, and can be gone by the next one.
     @Test func aWindowLeavesAnAccountThatIsGone() async throws {
         try await add("1", thread: "t1")

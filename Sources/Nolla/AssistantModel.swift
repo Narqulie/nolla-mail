@@ -53,7 +53,8 @@ final class AssistantModel {
     /// The turn that is on its way through the mailboxes.
     private(set) var answering: String?
 
-    @ObservationIgnored private unowned let window: WindowModel
+    /// The two hold each other, since an answer can outlast its window.
+    @ObservationIgnored private let window: WindowModel
     @ObservationIgnored private var base = UUID().uuidString.lowercased()
     @ObservationIgnored private var stopped = false
 
