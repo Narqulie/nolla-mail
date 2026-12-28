@@ -6,6 +6,7 @@ struct ComposeWindow: View {
     @State private var model: ComposeModel
     @State private var choosing = false
     @State private var discarded = false
+    @State private var asking = false
     @State private var choosingImage = false
     @State private var timing = false
     @State private var picking: Delivery?
@@ -35,11 +36,10 @@ struct ComposeWindow: View {
         .navigationSubtitle(model.note)
         .toolbar {
             ToolbarItem {
-                Button("Discard", systemImage: "trash") {
-                    discarded = true
-                    Task { await model.discard() }
-                    dismiss()
-                }.help("Discard this message")
+                Button("Discard", systemImage: "trash") { if model.hasContent { asking = true } else { discard() } }.help("Discard this message")
+                    .confirmationDialog("Discard this message?", isPresented: $asking) {
+                        Button("Discard", role: .destructive, action: discard)
+                    } message: { Text("You cannot undo this.") }
             }
             ToolbarSpacer(.fixed)
             ToolbarItem {
@@ -94,6 +94,12 @@ struct ComposeWindow: View {
             await model.open(request)
         }
         .onDisappear { model.close(saving: !discarded) }
+    }
+
+    private func discard() {
+        discarded = true
+        Task { await model.discard() }
+        dismiss()
     }
 
     /// The suggestion goes in at the cursor and stays selected, so Delete takes it away.
