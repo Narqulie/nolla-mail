@@ -153,6 +153,12 @@ struct LocalStackTests {
         if let model = ProcessInfo.processInfo.environment["NOLLA_TEST_AI"].flatMap(URL.init(string:)) { try await checkAssistant(service, account: account, model: model) }
         await service.stop()
         #expect(await failures.value == [])
+
+        // A session that was signed out of is of no use to anybody.
+        let second = MailService(server: Server(baseURL: base, cookie: try await signIn()), database: try MailDatabase())
+        try await second.refreshAccounts()
+        try await second.endSession()
+        await #expect { try await second.refreshAccounts() } throws: { if case MailError.signedOut = $0 { true } else { false } }
     }
 
     /// Scheduled mail, images in the text, search on the server, tabs, labels and senders.

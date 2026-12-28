@@ -144,7 +144,7 @@ final class AppModel {
 
     /// What signing out would lose, in a sentence for the question before it.
     func lossAtSignOut() async -> String {
-        guard let waiting = try? await service?.database.waiting() else { return "" }
+        guard let waiting = try? await service?.database.waiting() else { return " Nolla could not check whether mail is still waiting to be sent." }
         let changes = waiting.changes - waiting.messages, unsent = waiting.messages + leftBehind.count
         let parts = [(unsent, unsent == 1 ? "1 message that is not sent" : "\(unsent) messages that are not sent"),
                      (changes, changes == 1 ? "1 change the server does not have yet" : "\(changes) changes the server does not have yet")]
@@ -159,8 +159,20 @@ final class AppModel {
         badgeTask?.cancel()
         await Platform.leaving(service)
         await service.stop()
-        if erase { do { try await service.database.eraseAll() } catch { show(error) } }
-        if let serverURL { try? Keychain.setSession(nil, for: serverURL) }
+        if erase {
+            // The server may be away, and signing out here does not depend on it.
+            Task { try? await service.endSession() }
+            do { try await service.database.eraseAll() } catch { show(error) }
+            Preview.removeOldFiles()
+            if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+        }
+        if let serverURL {
+            do { try Keychain.setSession(nil, for: serverURL) } catch {
+                // Without an address, the next start does not sign in with what is left.
+                UserDefaults.standard.removeObject(forKey: Self.serverKey)
+                show(error)
+            }
+        }
         self.service = nil
         (accounts, unsent) = ([], [])
         status = [:]

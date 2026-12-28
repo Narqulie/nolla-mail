@@ -226,8 +226,13 @@ public enum Keychain {
     }
 
     public static func setSession(_ value: String?, for server: URL) throws {
-        SecItemDelete(query(server) as CFDictionary)
-        guard let value else { return }
+        let removed = SecItemDelete(query(server) as CFDictionary)
+        guard let value else {
+            guard [errSecSuccess, errSecItemNotFound].contains(removed) else {
+                throw MailError.server("The Keychain did not delete the session (\(removed)). Remove the entry \(service) in it yourself.")
+            }
+            return
+        }
         var item = query(server)
         item[kSecValueData as String] = Data(value.utf8)
         #if os(iOS)

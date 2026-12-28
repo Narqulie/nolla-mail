@@ -86,6 +86,12 @@ public final class MailService: Sendable {
         emit.finish()
     }
 
+    /// Ends the session on the server, so that nobody can go on with it.
+    public func endSession() async throws {
+        // Without an origin the server takes this for a request from another site.
+        _ = try await server.data("POST", "/api/auth/sign-out", body: Data("{}".utf8), headers: ["Origin": server.baseURL.absoluteString])
+    }
+
     public func checkForMail() async {
         for engine in await engines.all.values { await engine.wake(check: true) }
     }
