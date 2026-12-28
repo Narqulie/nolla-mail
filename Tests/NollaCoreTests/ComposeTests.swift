@@ -140,6 +140,44 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(await model.send())
     }
 
+    private func twoAccounts(_ answer: @escaping StubServer.Answer) async throws -> AppModel {
+        let accounts = ["a", "b"].map { Account(id: $0, email: at($0), provider: "google", disconnected: false) }
+        try await db.setAccounts(accounts)
+        let service = try #require(try await app(answer).service)
+        return AppModel(service: service, accounts: accounts.map { .init(account: $0, labels: [], splits: [], preferences: .init()) })
+    }
+
+    /// From can change after the draft is saved. The draft moves along, also when a save is on its way.
+    @Test(arguments: [false, true]) func aDraftMovesToTheAccountItIsSentFrom(whileSaving: Bool) async throws {
+        nonisolated(unsafe) var made = 0
+        let model = await written(try await twoAccounts { method, path in
+            if method != "POST", let id = path.firstMatch(of: /\/d(\d)$/)?.1 { return (200, #"{"draftId":"d\#(id)","messageId":"m\#(id)"}"#) }
+            guard path.hasSuffix("drafts") else { return (404, "{}") }
+            made += 1
+            if whileSaving { Thread.sleep(forTimeInterval: 0.2) }
+            return (200, #"{"draftId":"d\#(made)","messageId":"m\#(made)"}"#)
+        })
+        let first = Task { try await model.save() }
+        if whileSaving { try await Task.sleep(for: .milliseconds(100)) } else { try await first.value }
+        #expect(model.senders.map(\.accountId) == ["a", "b"])
+        model.sender = .init(accountId: "b", email: at("b"))
+        try await first.value
+        #expect(try await unsent().map(\.accountId) == ["b"])
+        try await model.save()
+        for _ in 0..<50 where removed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(removed == ["DELETE d1"] && made == 2, "\(drafts) \(StubServer.requests(host))")
+        #expect(await model.send())
+        #expect(try await db.nextOperation(account: "a") == nil)
+        #expect(try await db.nextOperation(account: "b")?.targets == ["m2"])
+    }
+
+    /// A file lives in the draft, so the message stays where the draft is.
+    @Test func aMessageWithAFileStaysInItsAccount() async throws {
+        let model = await written(try await twoAccounts(draftSaved))
+        model.attach(Data([1]), name: "a.pdf", type: "application/pdf")
+        #expect(model.senders.map(\.accountId) == ["a"])
+    }
+
     /// The draft was saved while there was a connection. The message carries all of itself, so it can wait in the queue.
     @Test func aSavedMessageIsQueuedWithoutAConnection() async throws {
         nonisolated(unsafe) var away = false

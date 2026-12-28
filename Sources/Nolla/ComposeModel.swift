@@ -99,9 +99,10 @@ final class ComposeModel {
     init(app: AppModel = .shared) { self.app = app }
 
     var attached: [File] { files.filter { $0.contentId == nil } }
-    private var accountLocked: Bool { request.message != nil || draftId != nil }
+    /// The files of a message are in its draft, which cannot take them to another account.
+    private var accountLocked: Bool { request.message != nil || !files.isEmpty }
 
-    /// A reply or a saved draft stays in its account, but can still go out from an alias.
+    /// A reply or an opened draft stays in its account, but can still go out from an alias.
     var senders: [Sender] {
         app.accounts.filter { !accountLocked || $0.id == accountId }.flatMap { state in
             guard state.id == accountId, aliases.count > 1 else { return [Sender(accountId: state.id, email: state.account.email)] }
@@ -114,6 +115,7 @@ final class ComposeModel {
         set {
             guard newValue != sender else { return }
             if newValue.accountId != accountId {
+                leaveDraft()
                 accountId = newValue.accountId
                 (aliases, alias) = ([], nil)
                 Task { await loadIdentity(preferring: []) }
@@ -122,6 +124,8 @@ final class ComposeModel {
                 useSignature()
             }
             edited(true)
+            // A message that has left one account is nowhere else yet.
+            keep()
         }
     }
     var hasContent: Bool { text.length > 0 || !files.isEmpty || !subject.isEmpty || !to.isEmpty }
@@ -344,10 +348,26 @@ final class ComposeModel {
         try await task.value
     }
 
+    /// Starts over in another account: the draft in this one goes.
+    private func leaveDraft() {
+        forget()
+        if let draftId, let service = app.service {
+            let account = accountId
+            Task { do { try await service.discardDraft(draftId, account: account) } catch { app.show(error) } }
+        }
+        (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
+    }
+
     /// Writes the draft to the mailbox, as a new one when the old one is gone or its message went out after all.
     private func store(_ service: MailService) async throws {
         var saved: MailService.SavedDraft?
-        do { saved = try await service.saveDraft(mail, id: draftId, account: accountId) } catch MailError.draftGone {}
+        let session = sessionId, account = accountId, known = draftId
+        do { saved = try await service.saveDraft(mail, id: known, account: account) } catch MailError.draftGone {}
+        guard session == sessionId else {
+            // The message has moved to another account meanwhile. What it knew of is gone already.
+            if known == nil, let saved { try await service.discardDraft(saved.draftId, account: account) }
+            return
+        }
         if saved == nil || saved?.sessionSent == true {
             let old = sessionId
             (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
