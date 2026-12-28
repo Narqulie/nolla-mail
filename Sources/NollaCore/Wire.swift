@@ -176,7 +176,7 @@ struct MembershipResult: Decodable {
     var page: Page?
 }
 
-struct SearchResult: Decodable { var matches: [MessageKey] }
+struct SearchResult: Decodable { var matches: [MessageKey]; var nextPage: String? }
 
 struct OperationResult: Decodable {
     struct Target: Decodable { var key: MessageKey; var outcome: String }

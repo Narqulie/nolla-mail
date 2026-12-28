@@ -87,7 +87,7 @@ final class WindowModel {
     var searchingServer: Bool { isSearching ? search == .running : hiddenBox.map { hidden[$0] == .running } ?? false }
     /// A server could not be asked, so older mail can be missing from the list.
     var searchFellShort: Bool { isSearching ? search == .short : hiddenBox.map { hidden[$0] == .short } ?? false }
-    private enum Lookup { case running, short }
+    private enum Lookup { case running, short, full }
     private var search: Lookup?
     private var hidden: [Mailbox: Lookup] = [:]
     private var hiddenBox: Mailbox? { if case .mailbox(let box) = place, [.spam, .trash].contains(box) { box } else { nil } }
@@ -333,7 +333,7 @@ final class WindowModel {
     /// Why the list ends where it does, when there may be more mail.
     var endNote: String? {
         if threads.count >= limit, limit >= Self.longest { return "These are the \(Self.longest) newest. Search finds older mail." }
-        return isSearching && search == nil && !threads.isEmpty ? "Of the older mail, only the newest matches are here." : nil
+        return isSearching && search == .full ? "Of the older mail, only the newest matches are here." : nil
     }
 
     /// The window is closed. Left alone, its tasks would go on following the database.
@@ -379,7 +379,7 @@ final class WindowModel {
             search = .running
             let found = await service.search(queries, accounts: accounts)
             guard !Task.isCancelled else { return }
-            (hits, search) = (found.found, found.complete ? nil : .short)
+            (hits, search) = (found.found, !found.complete ? .short : found.full ? .full : nil)
             observe()
         }
     }

@@ -65,6 +65,13 @@ import Testing
         await #expect(throws: MailError.self) { try await service.loadBody(message) }
     }
 
+    @Test(arguments: [2, 14]) func aSearchSaysWhetherThereCanBeMore(found: Int) async throws {
+        let threads = (0..<found).map { #"{"messages":[{"id":"\#($0)"}]}"# }.joined(separator: ",")
+        let service = try await service { _, path in path.hasSuffix("hydration") ? (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#) : (200, #"{"threads":[\#(threads)]}"#) }
+        let result = await service.search(["a": SearchQuery("x")], accounts: [Account(id: "a", email: "a", provider: "google", disconnected: false)])
+        #expect(result.complete && result.full == (found == 14))
+    }
+
     @Test(arguments: [200, 429]) func aSearchSaysWhetherTheServerTookPart(status: Int) async throws {
         let accounts = [Account(id: "a", email: "a", provider: "google", disconnected: false)]
         let result = try await service { _, _ in (status, status == 200 ? #"{"threads":[]}"# : "{}") }.search(["a": SearchQuery("x")], accounts: accounts)

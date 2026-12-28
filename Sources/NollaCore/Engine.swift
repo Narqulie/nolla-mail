@@ -381,11 +381,12 @@ public actor Engine {
     }
 
     /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this Mac.
-    func search(_ query: SearchQuery, gmail: Bool) async throws -> [String] {
+    /// Ids the server found. `full` means it gave as many as were asked for, so there can be more.
+    func search(_ query: SearchQuery, gmail: Bool) async throws -> (ids: [String], full: Bool) {
         // What is on this device is found without the server.
         func checkRested() throws { if restUntil > now() { throw MailError.paused(seconds: restUntil.timeIntervalSince(now())) } }
         try checkRested()
-        var ids: [String], wanted: [String]
+        var ids: [String], wanted: [String], full: Bool
         if gmail {
             // The mail API cannot search by person, date, size or label, so this asks for conversations instead.
             struct Found: Decodable {
@@ -402,15 +403,17 @@ public actor Engine {
             ids = found.threads.flatMap { $0.messages.map(\.id) }
             // One message puts a conversation in the list. Opening it brings the others.
             wanted = found.threads.compactMap(\.messages.last?.id)
+            full = found.threads.count >= Self.searchLimit
         } else {
-            guard let predicate = query.structured else { return [] }
+            guard let predicate = query.structured else { return ([], false) }
             do {
                 let result: SearchResult = try await mail("search", units: 0, [
                     "session": session, "predicate": predicate, "page": NSNull(), "pageSize": 50,
                 ])
                 ids = result.matches.map(\.messageId)
                 wanted = ids
-            } catch MailError.unsupported { return [] }
+                full = result.nextPage != nil
+            } catch MailError.unsupported { return ([], false) }
         }
         let id = account
         let candidates = wanted
@@ -426,7 +429,7 @@ public actor Engine {
             ])
             try await addUnknown(found.changes, bodies: found.bodies)
         }
-        return ids
+        return (ids, full)
     }
 
     private func addUnknown(_ changes: [ProviderChange], bodies: [BodyObservation] = []) async throws {

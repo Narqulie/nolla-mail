@@ -164,17 +164,17 @@ public final class MailService: Sendable {
         try await engines.all[id.accountId]?.completeThread(id.threadId)
     }
 
-    /// Ids the server found, per account, and whether every account could be asked.
-    public func search(_ queries: [String: SearchQuery], accounts: [Account]) async -> (found: [String: [String]], complete: Bool) {
+    /// Ids the server found, per account, whether every account could be asked, and whether one of them can have more.
+    public func search(_ queries: [String: SearchQuery], accounts: [Account]) async -> (found: [String: [String]], complete: Bool, full: Bool) {
         let all = await engines.all
-        return await withTaskGroup(of: (String, [String])?.self) { group in
+        return await withTaskGroup(of: (String, ids: [String], full: Bool)?.self) { group in
             for account in accounts {
                 guard let engine = all[account.id], let query = queries[account.id] else { continue }
-                group.addTask { (try? await engine.search(query, gmail: account.provider == "google")).map { (account.id, $0) } }
+                group.addTask { (try? await engine.search(query, gmail: account.provider == "google")).map { (account.id, $0.ids, $0.full) } }
             }
-            var found: [String: [String]] = [:]
-            for await case let (id, ids)? in group { found[id] = ids }
-            return (found, found.count == queries.count)
+            var found: [String: [String]] = [:], full = false
+            for await case let (id, ids, more)? in group { (found[id], full) = (ids, full || more) }
+            return (found, found.count == queries.count, full)
         }
     }
 

@@ -354,7 +354,7 @@ private final class Events: @unchecked Sendable {
             StubServer.requests(host).count > 2 ? (429, #"{"error":"Too many requests","isKnownError":true}"#)
                 : path.hasSuffix("threads") ? (200, "{\"threads\":[\(threads)]}") : (200, #"{"changes":[],"unresolved":[],"bodies":[]}"#)
         }
-        #expect(try await engine.search(SearchQuery("x"), gmail: true).count == 9 * Engine.searchLimit)
+        #expect(try await engine.search(SearchQuery("x"), gmail: true).ids.count == 9 * Engine.searchLimit)
         #expect(StubServer.requests(host) == ["GET threads", "POST hydration"])
         #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
         for _ in 0..<3 { await #expect(throws: MailError.self) { try await engine.search(SearchQuery("x"), gmail: true) } }
