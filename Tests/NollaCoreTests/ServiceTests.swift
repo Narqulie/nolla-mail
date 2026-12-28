@@ -23,7 +23,8 @@ import Testing
     private static let reconnect = #"{"error":"Authorization required.","errorCode":"NO_REFRESH_TOKEN","isKnownError":true}"#
 
     /// On 28 December an inbox stayed without its tabs, most likely after Gmail had refused one of these.
-    @Test(arguments: [(429, "{}", true), (401, "{}", true), (401, reconnect, false)])
+    @Test(arguments: [(429, "{}", true), (401, "{}", true), (401, reconnect, false), (404, "<html>", false),
+                      (400, #"{"error":"Not for this account.","isKnownError":true}"#, false)])
     func settingsThatFailAreReportedAfterAllWereTried(status: Int, body: String, reported: Bool) async throws {
         let service = try await service { _, path in
             path.hasSuffix("settings") ? (status, body) : path.hasSuffix("labels") ? (200, #"{"labels":[{"id":"L","name":"Bills"}]}"#)

@@ -62,8 +62,11 @@ public final class MailService: Sendable {
         var failure: (any Error)?
         for id in await engines.all.keys {
             for part in [refreshTabs, refreshLabels, { _ = try await self.refreshIdentity(account: $0) }] {
-                // Asking again does not help a mailbox the server has lost access to, and the list says so already.
-                do { try await part(id) } catch MailError.reconnectAccount {} catch { failure = error }
+                do { try await part(id) } catch MailError.missing, MailError.server {
+                    // This server or kind of account has no such thing.
+                } catch MailError.reconnectAccount {
+                    // The list says so already.
+                } catch { failure = error }
             }
         }
         // Whether the session has ended is for the engines to say.

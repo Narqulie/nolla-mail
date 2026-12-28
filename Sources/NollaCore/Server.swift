@@ -13,6 +13,8 @@ public enum MailError: Error, LocalizedError, Sendable {
     case draftGone
     /// The server refused, or could not do, what it was asked. Asking again changes nothing.
     case server(String)
+    /// The server does not know this address: an older version, or a proxy whose server is away.
+    case missing
     /// An answer that says nothing about the request, such as a proxy's page or a crash. It may work later.
     case noVerdict(String)
 
@@ -22,7 +24,7 @@ public enum MailError: Error, LocalizedError, Sendable {
         case .reconnectAccount: "Inbox Zero lost access to this mailbox. Reconnect it in the web app."
         case .paused: "The mail server is busy. Try again in a moment."
         case .resetRequired: "The mailbox has to be synced again."
-        case .unsupported: "The server does not support this."
+        case .unsupported, .missing: "The server does not support this."
         case .draftGone: "The draft is no longer in your mailbox."
         case .server(let message), .noVerdict(let message): message
         }
@@ -138,6 +140,7 @@ public final class Server: Sendable {
         // 502 to 504 come from a proxy whose server is away.
         if status == 429 { return .paused(seconds: 60) }
         if (502...504).contains(status) || status == 0 { return .paused(seconds: 30) }
+        if status == 404, object == nil { return .missing }
         let message = object?["error"] as? String ?? "The server answered with status \(status)."
         // Inbox Zero marks the refusals it means.
         return object?["isKnownError"] as? Bool == true && status < 500 ? .server(message) : .noVerdict(message)

@@ -84,9 +84,13 @@ final class WindowModel {
     private(set) var rows: [ListRow] = []
     private(set) var openBundles: Set<String> = []
     private(set) var loaded = false
-    private(set) var searchingServer = false
-    /// A server could not be asked, so older mail can be missing from the search.
-    private(set) var searchFellShort = false
+    var searchingServer: Bool { isSearching ? search == .running : hiddenBox.map { hidden[$0] == .running } ?? false }
+    /// A server could not be asked, so older mail can be missing from the list.
+    var searchFellShort: Bool { isSearching ? search == .short : hiddenBox.map { hidden[$0] == .short } ?? false }
+    private enum Lookup { case running, short }
+    private var search: Lookup?
+    private var hidden: [Mailbox: Lookup] = [:]
+    private var hiddenBox: Mailbox? { if case .mailbox(let box) = place, [.spam, .trash].contains(box) { box } else { nil } }
     private(set) var unread: [String: Int] = [:]
     var selection: Set<ThreadID> = [] { didSet { if selection != oldValue { selectionChanged() } } }
 
@@ -340,36 +344,35 @@ final class WindowModel {
     /// Gmail leaves spam and the trash out of its listing, so the newest mail there is asked for when one of them opens.
     /// That costs as much as a search, so it is not repeated at once.
     private func findHiddenMail() {
-        searchTask?.cancel()
-        searchingServer = false
-        guard case .mailbox(let box) = place, [.spam, .trash].contains(box), let service = app.service else { return }
+        guard let box = hiddenBox, let service = app.service else { return }
         let due = accounts.map(\.account).filter { $0.provider == "google" && hiddenMailAsked["\(box) \($0.id)", default: .distantPast] < .now - 300 }
         guard !due.isEmpty else { return }
         for account in due { hiddenMailAsked["\(box) \(account.id)"] = .now }
         let queries = Dictionary(uniqueKeysWithValues: due.map { ($0.id, SearchQuery("in:\(box.rawValue)")) })
-        searchingServer = true
-        searchTask = Task {
-            _ = await service.search(queries, accounts: due)
-            if !Task.isCancelled { searchingServer = false }
+        hidden[box] = .running
+        // What it finds is stored, so it goes on when the user looks at something else.
+        Task {
+            let complete = await service.search(queries, accounts: due).complete
+            hidden[box] = complete ? nil : .short
+            // The next visit asks again.
+            if !complete { for account in due { hiddenMailAsked["\(box) \(account.id)"] = nil } }
         }
     }
 
     private func searchChanged() {
-        (hits, searchFellShort) = ([:], false)
+        (hits, search) = ([:], nil)
         reset()
         searchTask?.cancel()
-        searchingServer = false
         guard isSearching, let service = app.service else { return }
         let queries = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, SearchQuery(searchText, labels: $0.labels)) })
         let accounts = accounts.map(\.account)
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            searchingServer = true
+            search = .running
             let found = await service.search(queries, accounts: accounts)
             guard !Task.isCancelled else { return }
-            searchingServer = false
-            (hits, searchFellShort) = (found.found, !found.complete)
+            (hits, search) = (found.found, found.complete ? nil : .short)
             observe()
         }
     }

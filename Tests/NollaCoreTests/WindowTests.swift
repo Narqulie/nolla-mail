@@ -138,6 +138,36 @@ import Testing
         await app.service?.stop()
     }
 
+    /// The two questions to the server do not cancel each other, and one that failed is asked again.
+    @Test func aSearchAndTheTrashAskTheServerApart() async throws {
+        nonisolated(unsafe) var away = true
+        let service = MailService(server: StubServer.server(host + "x") { _, path in path.hasSuffix("threads") && !away ? (200, #"{"threads":[]}"#) : nil }, database: db)
+        let app = AppModel(service: service, accounts: app.accounts)
+        try await service.startOffline()
+        let window = WindowModel(app: app)
+        func settled() async throws { for _ in 0..<100 where window.searchingServer { try await Task.sleep(for: .milliseconds(20)) } }
+        window.place = .mailbox(.trash)
+        #expect(window.searchingServer)
+        window.searchText = "words"
+        #expect(!window.searchingServer)
+        window.searchText = ""
+        try await settled()
+        #expect(window.searchFellShort)
+        // Another folder does not show the notice, and does not stop a search.
+        window.searchText = "words"
+        window.place = .mailbox(.inbox)
+        #expect(!window.searchFellShort)
+        for _ in 0..<100 where !window.searchFellShort { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.searchFellShort)
+        away = false
+        window.searchText = ""
+        window.place = .mailbox(.trash)
+        #expect(window.searchingServer)
+        try await settled()
+        #expect(!window.searchFellShort)
+        await service.stop()
+    }
+
     @Test func mailThatCannotBeSnoozedStaysOpen() async throws {
         try await add("1", thread: "t1", roles: "\"trash\"")
         let window = try await window(.mailbox(.trash), select: "t1")

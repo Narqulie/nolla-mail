@@ -455,7 +455,7 @@ public actor Engine {
                 try await database.finish(operation, applied: [])
                 emit(.operationFailed(id: operation.id, message: error.localizedDescription))
             case .paused(let seconds): try await database.postpone(operation, seconds: max(1, seconds))
-            case .noVerdict, .resetRequired: try await retry(operation, after: error)
+            case .noVerdict, .missing, .resetRequired: try await retry(operation, after: error)
             case .signedOut, .reconnectAccount: throw error
             }
         } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
