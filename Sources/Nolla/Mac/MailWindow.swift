@@ -10,11 +10,12 @@ struct MailWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(model: model).navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
+            Sidebar(model: model).column().navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
         } content: {
             Group {
                 if model.place == .scheduled, !model.isSearching { ScheduledList(model: model) } else { ThreadList(model: model) }
             }
+            .column()
             .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 560)
             .toolbar {
                 // Over the list, apart from the actions on the open conversation.
@@ -26,12 +27,13 @@ struct MailWindow: View {
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .belowToolbar()
                 .overlay(alignment: .bottom) { ToastView() }
                 .navigationSplitViewColumnWidth(min: 400, ideal: 630)
                 .toolbar { MailToolbar(model: model) }
         }
         .inspector(isPresented: Bindable(model.assistant).isOpen) {
-            AssistantView(window: model, model: model.assistant).inspectorColumnWidth(min: 280, ideal: 340, max: 480)
+            AssistantView(window: model, model: model.assistant).column().inspectorColumnWidth(min: 280, ideal: 340, max: 480)
         }
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search mail")
         .searchFocused($searching)

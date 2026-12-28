@@ -99,9 +99,43 @@ extension View {
     /// A row to press. A finger needs more room than a pointer.
     func pressable() -> some View { self }
     /// What stands above a list and stays there.
-    func topBar(@ViewBuilder _ bar: () -> some View) -> some View { safeAreaBar(edge: .top, content: bar) }
+    func topBar(@ViewBuilder _ bar: () -> some View) -> some View { modifier(TopBar(bar: bar())) }
+    /// Keeps a conversation out from under the toolbar when that is clear.
+    func belowToolbar() -> some View { modifier(BelowToolbar()) }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View { frame(width: width, alignment: .leading) }
+}
+
+/// The system's bar lays the window's background over what scrolls under it, which shows as a stripe on a scheme's glass.
+/// There the list ends below the bar instead, and its rows fade out.
+private struct TopBar<Bar: View>: ViewModifier {
+    let bar: Bar
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.scheme == .standard { content.safeAreaBar(edge: .top) { bar } } else {
+            VStack(spacing: 0) {
+                bar
+                content.modifier(FadedTop())
+            }
+        }
+    }
+}
+
+/// What scrolls ends with a short fade at its top edge.
+private struct FadedTop: ViewModifier {
+    func body(content: Content) -> some View {
+        content.mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black } }
+    }
+}
+
+/// Under a scheme the toolbar has no background of its own, so mail ends below it instead of showing between the buttons.
+private struct BelowToolbar: ViewModifier {
+    @Environment(\.theme) private var theme
+    func body(content: Content) -> some View {
+        // Without the point of space a scroll view would still reach under the toolbar.
+        if theme.scheme == .standard { content } else { content.modifier(FadedTop()).padding(.top, 1) }
+    }
 }
 
 extension WindowModel {

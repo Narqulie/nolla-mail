@@ -9,6 +9,7 @@ struct ThreadView: View {
     @Environment(AppModel.self) private var app
     @State private var expanded: Set<String> = []
     @State private var rules: [String: [RuleRun]] = [:]
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let translation = model.translations[thread.id]
@@ -40,8 +41,8 @@ struct ThreadView: View {
                 .padding(.horizontal, Style.gutter).padding(.bottom, 80) // room for the toast
                 .frame(maxWidth: 940).frame(maxWidth: .infinity)
             }
-            // Colour from the content, which the toolbar's glass picks up.
-            .background(LinearGradient(colors: [Style.colors(for: Address(thread.newest.sender).email)[0].opacity(0.15), .clear],
+            // Colour from the content, which the toolbar's glass picks up. A scheme brings its own.
+            .background(LinearGradient(colors: [Style.colors(for: Address(thread.newest.sender).email)[0].opacity(theme.scheme == .standard ? 0.15 : 0), .clear],
                                        startPoint: .top, endPoint: .center).ignoresSafeArea())
             .washed()
             .onAppear {

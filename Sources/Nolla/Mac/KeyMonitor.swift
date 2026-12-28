@@ -56,6 +56,7 @@ enum KeyMonitor {
 struct WindowReader: NSViewRepresentable {
     let model: WindowModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.theme) private var theme
 
     final class View: NSView {
         var onWindow: ((NSWindow?) -> Void)?
@@ -73,5 +74,18 @@ struct WindowReader: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: View, context: Context) {}
+    /// Hides the lines between the columns under a scheme, whose background runs on there. SwiftUI has no setting for it.
+    /// Where this finds no divider, the system's hairline stays and nothing else changes.
+    func updateNSView(_ view: View, context: Context) {
+        let alpha: CGFloat = theme.scheme == .standard ? 1 : 0
+        DispatchQueue.main.async {
+            @MainActor func set(_ view: NSView) {
+                if let split = view as? NSSplitView {
+                    for line in split.subviews where line.frame.width <= 5 && !split.arrangedSubviews.contains(line) && line.alphaValue != alpha { line.alphaValue = alpha }
+                }
+                view.subviews.forEach(set)
+            }
+            if let root = view.window?.contentView { set(root) }
+        }
+    }
 }

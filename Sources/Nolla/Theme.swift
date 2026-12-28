@@ -75,7 +75,20 @@ struct Themed: ViewModifier {
 
     func body(content: Content) -> some View {
         let theme = store.theme.shown(opaque: opaque, highContrast: contrast == .increased)
-        return content.environment(\.theme, theme).tint(theme.scheme.colors(mode)?.accent)
+        return content.modifier(Ground(theme: theme)).environment(\.theme, theme).tint(theme.scheme.colors(mode)?.accent)
+    }
+}
+
+/// One colour behind a whole window. The panes have none of their own.
+private struct Ground: ViewModifier {
+    let theme: Theme
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        // The standard scheme has the window's own background. The environment does not reach a container background.
+        if theme.scheme == .standard { content } else { content.containerBackground(for: .window) { Wash().environment(\.theme, theme) }.toolbarBackgroundVisibility(.hidden, for: .windowToolbar) }
+        #else
+        content
+        #endif
     }
 }
 
@@ -88,9 +101,9 @@ struct Wash: View {
         if let colors = theme.scheme.colors(mode) {
             ZStack {
                 colors.ground
-                LinearGradient(stops: [.init(color: colors.high.opacity(mode == .dark ? 0.2 : 0.26), location: 0), .init(color: .clear, location: 0.55)],
+                LinearGradient(stops: [.init(color: colors.high.opacity(mode == .dark ? 0.32 : 0.3), location: 0), .init(color: .clear, location: 0.55)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                LinearGradient(stops: [.init(color: colors.low.opacity(mode == .dark ? 0.14 : 0.2), location: 0), .init(color: .clear, location: 0.5)],
+                LinearGradient(stops: [.init(color: colors.low.opacity(mode == .dark ? 0.24 : 0.26), location: 0), .init(color: .clear, location: 0.5)],
                                startPoint: .bottomTrailing, endPoint: .topLeading)
             }
             .ignoresSafeArea()
@@ -101,7 +114,13 @@ struct Wash: View {
 private struct Washed: ViewModifier {
     @Environment(\.theme) private var theme
     func body(content: Content) -> some View {
-        content.scrollContentBackground(theme.scheme == .standard ? .automatic : .hidden).background { Wash() }
+        let bare = content.scrollContentBackground(theme.scheme == .standard ? .automatic : .hidden)
+        #if os(macOS)
+        bare
+        #else
+        // A screen of an iPhone is its own window.
+        bare.background { Wash() }
+        #endif
     }
 }
 
@@ -142,14 +161,45 @@ private struct Pane<S: Shape>: ViewModifier {
         // In dark mode a paler shade of the ground: white milk would take the contrast from the text.
         let milk = mode == .light ? .white : theme.scheme.colors(mode)?.ground.mix(with: .white, by: 0.13) ?? Color(white: 0.24)
         let milky = content.background(milk.opacity(theme.milk), in: shape)
-        // Glass floats over text, so it keeps all its frost.
-        if glass { milky.glassEffect(.regular, in: shape) } else {
+        if glass { milky.glassEffect(.regular, in: shape) } else if theme.scheme == .standard {
+            // The system's material.
             milky.background(theme.frost == 1 ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.regularMaterial.opacity(theme.frost)), in: shape)
+        } else {
+            // Over one smooth colour a pane of glass is a paler shade of it, with light on its rim. Real glass for every message would cost too much.
+            milky.background(.white.opacity(theme.frost * (mode == .dark ? 0.08 : 0.6)), in: shape)
+                .overlay { shape.stroke(.white.opacity(mode == .dark ? 0.12 : 0.7), lineWidth: 0.5) }
         }
     }
 }
 
+/// The glass a whole column stands on.
+private struct Column: ViewModifier {
+    private static let gap: CGFloat = 4
+    /// Runs parallel to the round buttons in the corners.
+    private static let radius: CGFloat = 22
+    @Environment(\.theme) private var theme
+    @Environment(\.colorScheme) private var mode
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        if let ground = theme.scheme.colors(mode)?.ground {
+            content
+                .clipShape(.rect(bottomLeadingRadius: Self.radius, bottomTrailingRadius: Self.radius))
+                .padding([.horizontal, .bottom], Self.gap)
+                .background {
+                    // Dark glass lights up what is behind it, and grey text needs some of that taken back.
+                    ground.opacity(mode == .dark ? 0.45 : 0).clipShape(.rect(cornerRadius: Self.radius))
+                        .pane(.rect(cornerRadius: Self.radius), glass: true).padding(Self.gap).ignoresSafeArea(edges: .vertical)
+                }
+        } else { content }
+        #else
+        content
+        #endif
+    }
+}
+
 extension View {
+    /// Puts a column of the window on a panel of glass, with the background around it.
+    func column() -> some View { modifier(Column()) }
     /// Lets the scheme's colour show behind a list or other scrolling content.
     func washed() -> some View { modifier(Washed()) }
     /// The accent for a control that is filled with it.
