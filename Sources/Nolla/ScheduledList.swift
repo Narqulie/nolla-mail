@@ -55,7 +55,9 @@ struct ScheduledList: View {
                     Button("Cancel Sending") { act(item) { try await $0.cancelScheduled(item.id, account: item.account) } }
                         .help("The message stays in Drafts")
                 }
-            }.controlSize(.small)
+            }
+            // Without a style of their own, one tap anywhere in the row presses all of them on an iPhone.
+            .buttonStyle(.bordered).controlSize(.small)
         }
         .padding(.vertical, 5)
     }
