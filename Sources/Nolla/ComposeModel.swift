@@ -479,9 +479,8 @@ final class ComposeModel {
                 continue
             }
             let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            let taken = attach(name: url.lastPathComponent, type: type, size: size) {
-                defer { finish() }
-                return try await Task.detached { try Data(contentsOf: url) }.value
+            let taken = attach(name: url.lastPathComponent, type: type, size: size, finish: finish) {
+                try await Task.detached { try Data(contentsOf: url) }.value
             }
             if !taken { finish() }
         }
@@ -510,7 +509,7 @@ final class ComposeModel {
     }
 
     @discardableResult
-    private func attach(name: String, type: String, size: Int, contentId: String? = nil, _ read: @escaping () async throws -> Data) -> Bool {
+    private func attach(name: String, type: String, size: Int, contentId: String? = nil, finish: @escaping () -> Void = {}, _ read: @escaping () async throws -> Data) -> Bool {
         guard files.reduce(size, { $0 + $1.size }) <= MailService.attachmentLimit else {
             app.show(Toast(text: "\(name) does not fit. Attachments can be 15 MB in total.", isError: true))
             return false
@@ -520,6 +519,7 @@ final class ComposeModel {
         let previous = lastSave
         // Uploads change the draft too, so they wait their turn with the saves.
         let task = Task {
+            defer { finish() }
             _ = try? await previous?.value
             guard let service = app.service else { throw MailError.signedOut }
             do {
