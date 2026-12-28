@@ -66,6 +66,9 @@ struct LocalStackTests {
                                 sessionId: UUID().uuidString, draftMessageIds: [])
         let draft = try await service.saveDraft(mail, id: nil, account: account)
         try await service.attach(Data("tiedosto".utf8), filename: "muistio + liite.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
+        // One attached by mistake is taken out again.
+        let wrong = try await service.attach(Data("x".utf8), filename: "väärä.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
+        try await service.removeFile(id: wrong, name: "väärä.txt", size: 1, contentId: nil, draft: draft.draftId, account: account)
         mail.providerDraftId = draft.draftId
         mail.draftMessageIds = [draft.messageId].compactMap { $0 }
         _ = try await service.send(mail, account: account)
@@ -74,7 +77,8 @@ struct LocalStackTests {
         }
         let sent = try #require(try await threads(db, account, .subject(subject)).first?.messages.first { $0.sent })
         try await service.loadBody(sent)
-        let file = try #require(try await db.pool.read { try MailDatabase.body($0, pk: sent.pk) }?.attachments.first)
+        let files = try #require(try await db.pool.read { try MailDatabase.body($0, pk: sent.pk) }?.attachments), file = try #require(files.first)
+        #expect(files.count == 1)
         #expect(file.filename == "muistio + liite.txt")
         #expect(try await service.attachment(file, of: sent) == Data("tiedosto".utf8))
 

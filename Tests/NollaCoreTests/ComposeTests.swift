@@ -60,6 +60,64 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(RichText.contentIds(in: again.text) == [id])
     }
 
+    private let draftSaved: StubServer.Answer = { method, path in
+        method == "DELETE" || path.hasSuffix("drafts") || path.hasSuffix("/d1") || path.hasSuffix("attachments") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
+    }
+    private var removed: [String] { StubServer.requests(host).filter { $0.hasPrefix("DELETE") } }
+
+    @Test func aRemovedFileLeavesTheDraft() async throws {
+        let model = await written(try await app(draftSaved))
+        model.attach(Data([1]), name: "keep.pdf", type: "application/pdf")
+        model.attach(Data([1]), name: "wrong.pdf", type: "application/pdf")
+        // At once, while it is still on its way.
+        model.remove(model.attached[1])
+        #expect(model.attached.map(\.name) == ["keep.pdf"])
+        #expect(await model.send())
+        #expect(removed.count == 1)
+        let mail = try JSONDecoder().decode(JSON.self, from: try #require(try await db.nextOperation(account: "a")).payload)["intent"]
+        #expect(mail["providerDraftId"].string == "d1")
+    }
+
+    @Test func aPictureDeletedFromTheTextIsNotSent() async throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        let model = await written(try await app(draftSaved))
+        let id = try #require(model.attachImage(png, name: "a.png", type: "image/png"))
+        model.text = try #require(RichText.image(png, contentId: id))
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        #expect(await model.send())
+        #expect(removed.count == 1 && model.files.isEmpty)
+        // With no file left, the message goes out as it is and not as the draft.
+        let mail = try JSONDecoder().decode(JSON.self, from: try #require(try await db.nextOperation(account: "a")).payload)["intent"]
+        #expect(mail["providerDraftId"].string == nil)
+    }
+
+    /// A draft that is opened again knows its files only by name.
+    @Test func aFileOfAnOlderDraftIsFoundByItsName() async throws {
+        let model = ComposeModel(app: try await app { method, path in
+            if path.hasSuffix("attachments") { return (200, #"{"attachments":[{"id":"f1","filename":"a.pdf","size":1},{"id":"f2","filename":"a.pdf","size":2}]}"#) }
+            return path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"Hi","attachments":[{"attachmentId":"x","filename":"a.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"y","filename":"b.pdf","mimeType":"application/pdf","size":2,"inline":false}]}"#)
+                : path.hasSuffix("/d1") || method == "DELETE" ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
+        })
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        model.to = at("friend")
+        model.remove(model.attached[0])
+        #expect(await model.send())
+        #expect(removed == ["DELETE f2"])
+        // The server does not have this one by that name, so nobody can say that it is gone.
+        model.remove(model.attached[0])
+        #expect(await !model.send())
+        #expect(model.attached.map(\.name) == ["b.pdf"])
+    }
+
+    @Test func aFileThatCannotBeRemovedComesBackAndStopsTheSend() async throws {
+        let model = await written(try await app { [draftSaved] method, path in method == "DELETE" ? (500, "{}") : draftSaved(method, path) })
+        model.attach(Data([1]), name: "wrong.pdf", type: "application/pdf")
+        model.remove(model.attached[0])
+        #expect(await !model.send())
+        #expect(model.attached.map(\.name) == ["wrong.pdf"])
+        #expect(try await db.nextOperation(account: "a") == nil)
+    }
+
     @Test func aDraftThatOnlyHalfLoadsIsNotSaved() async throws {
         let model = ComposeModel(app: try await app { method, path in
             path.hasSuffix("drafts") && method == "GET"

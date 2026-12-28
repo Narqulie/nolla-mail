@@ -220,18 +220,36 @@ public final class MailService: Sendable {
     /// Asks for new mail soon, for changes the server made itself.
     func wake(_ account: String) async { await engines.all[account]?.wake(check: true) }
 
+    /// Takes a file out of a draft. Without the id from `attach`, as in a draft that was opened again, it is found by its name.
+    public func removeFile(id: String?, name: String, size: Int, contentId: String?, draft: String, account: String) async throws {
+        struct Files: Decodable {
+            struct File: Decodable { var id, filename: String; var size: Int; var contentId: String? }
+            var attachments: [File]
+        }
+        let path = "/api/user/drafts/\(draft.urlPath)/attachments"
+        var id = id
+        if id == nil {
+            let files: Files = try await server.get(path, account: account), named = files.attachments.filter { $0.filename == name }
+            id = (files.attachments.first { contentId != nil && $0.contentId == contentId } ?? named.first { $0.size == size } ?? named.first)?.id
+        }
+        guard let id else { throw MailError.server("It was not found in the draft.") }
+        _ = try await server.data("DELETE", path + "/\(id.urlPath)", account: account)
+    }
+
     static let directUploadLimit = 3 * 1024 * 1024
     public static let attachmentLimit = 15 * 1024 * 1024
 
-    /// Adds a file to a mailbox draft. The draft, not this app, keeps it. With a content id it is an image in the text.
-    public func attach(_ data: Data, filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws {
-        var file = ["id": UUID().uuidString.lowercased(), "filename": filename, "mimeType": mimeType,
+    /// Adds a file to a mailbox draft and returns its id there. The draft, not this app, keeps it. With a content id it is an image in the text.
+    @discardableResult
+    public func attach(_ data: Data, filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws -> String {
+        let id = UUID().uuidString.lowercased()
+        var file = ["id": id, "filename": filename, "mimeType": mimeType,
                     "disposition": contentId == nil ? "attachment" : "inline"]
         file["contentId"] = contentId
         let path = "/api/user/drafts/\(draft.urlPath)/attachments"
         if data.count < Self.directUploadLimit {
             _ = try await server.data("POST", path, account: account, query: file.merging(["size": "\(data.count)"]) { $1 }, body: data, headers: ["Content-Type": mimeType])
-            return
+            return id
         }
         struct Upload: Decodable {
             struct Part: Decodable {
@@ -267,6 +285,7 @@ public final class MailService: Sendable {
                 "Content-Type": "application/octet-stream", "Content-Range": "bytes \(start)-\(end - 1)/\(message.count)",
             ])
         }
+        return id
     }
 }
 

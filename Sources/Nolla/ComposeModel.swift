@@ -75,6 +75,8 @@ final class ComposeModel {
     /// The files of images in the text, by content id.
     @ObservationIgnored private var images: [String: Data] = [:]
     @ObservationIgnored private var keptImages: Set<String> = []
+    /// The ids of files in the draft, by the ids here.
+    @ObservationIgnored private var fileIds: [UUID: String] = [:]
     @ObservationIgnored private var draftId: String?
     @ObservationIgnored private var draftMessageIds: Set<String> = []
     @ObservationIgnored private var dirty = false
@@ -338,6 +340,8 @@ final class ComposeModel {
     /// Its window is gone.
     func close(saving: Bool) {
         guard saving else { return app.composing.removeAll { $0 === self } }
+        // While the window was open, Undo could have brought them back.
+        dropUnusedPictures()
         keep()
         Task {
             try? await save()
@@ -418,7 +422,7 @@ final class ComposeModel {
             guard let service = app.service else { throw MailError.signedOut }
             do {
                 if draftId == nil { try await store(service) }
-                try await service.attach(try await read(), filename: name, mimeType: type, contentId: contentId, draft: draftId!, account: accountId)
+                fileIds[file.id] = try await service.attach(try await read(), filename: name, mimeType: type, contentId: contentId, draft: draftId!, account: accountId)
                 if let index = files.firstIndex(where: { $0.id == file.id }) { files[index].uploading = false }
             } catch {
                 files.removeAll { $0.id == file.id }
@@ -429,6 +433,32 @@ final class ComposeModel {
         }
         lastSave = task
         return true
+    }
+
+    /// Takes a file out of the message, also while it is on its way to the draft.
+    func remove(_ file: File) {
+        files.removeAll { $0.id == file.id }
+        edited(true)
+        let previous = lastSave
+        lastSave = Task {
+            _ = try? await previous?.value
+            let id = fileIds[file.id]
+            // A file that did not arrive is not there to be removed.
+            guard let draftId, let service = app.service, id != nil || !file.uploading else { return }
+            do { try await service.removeFile(id: id, name: file.name, size: file.size, contentId: file.contentId, draft: draftId, account: accountId) } catch {
+                var back = file
+                back.uploading = false
+                files.append(back)
+                app.show(Toast(text: "\(file.name) could not be removed: \(error.localizedDescription)", isError: true))
+                throw error
+            }
+        }
+    }
+
+    /// A picture deleted from the text is still a file of the draft, and would go out as an attachment.
+    private func dropUnusedPictures() {
+        let used = Set(RichText.contentIds(in: text))
+        for file in files { if let id = file.contentId, !used.contains(id), !quote.contains("cid:\(id)") { remove(file) } }
     }
 
     // MARK: Sending
@@ -448,6 +478,7 @@ final class ComposeModel {
         if let remindAt, remindAt <= sendAt ?? .now { return fail("The reminder has to come after the message is sent.") }
         sending = true
         defer { sending = false }
+        dropUnusedPictures()
         let expected = files.count, session = sessionId
         saveTimer?.cancel()
         do {

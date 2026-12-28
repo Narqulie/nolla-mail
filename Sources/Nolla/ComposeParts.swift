@@ -77,6 +77,9 @@ struct ComposeExtras: View {
                             if file.uploading { ProgressView().controlSize(.mini) } else { Image(systemName: "paperclip") }
                             Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                             Text(Int64(file.size), format: .byteCount(style: .file)).foregroundStyle(.secondary).font(.caption)
+                            Button("Remove \(file.name)", systemImage: "xmark.circle.fill") { model.remove(file) }
+                                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).help("Remove \(file.name)")
+                                .contentShape(.rect.inset(by: -12))
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5).background(.quaternary, in: .capsule)
                     }
