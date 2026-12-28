@@ -19,7 +19,7 @@ It is an independent project, not made or supported by Inbox Zero Inc.
 - **Writes mail.** Replies, forwards, attachments up to 15 MB, images in the text, aliases, signatures, drafts saved to your mailbox, and ten seconds to undo a send. It asks when you mention an attachment and forgot it.
 - **Sends later.** Pick a time, or be reminded when nobody replies. The server does the sending, so the Mac can sleep.
 - **Handles what arrives.** Unsubscribe or block a sender, answer invitations, preview and print, and copy login codes from the notification.
-- **Keeps senders out.** Scripts in mail never run and tracking pixels never load. Other remote images wait until you allow them, once or for a sender.
+- **Keeps senders out.** Scripts in mail never run. Images that are hidden or one pixel in size only track you and never load. Other remote images wait until you allow them, once or for a sender; a tracker among those that does not give its size then loads too.
 - **Fits the Mac.** Dock badge, notifications, several windows, dark mode, and the same single-key shortcuts as Inbox Zero on the web.
 
 - **Brings the assistant.** Chat with Inbox Zero's AI beside your mail (⌘J). It finds mail, drafts replies, tidies up, makes rules and makes tabs from a description. Anything it wants to send or delete waits on a card that shows all of it, until you approve. In All Accounts every mailbox is asked and you get one answer; cards say which mailbox they act on. A question about the open conversation goes to its own mailbox.

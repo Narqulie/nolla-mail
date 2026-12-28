@@ -36,6 +36,24 @@ import Testing
         await #expect { try await service.refreshSettings(); throw MailError.unsupported } throws: { if case MailError.signedOut = $0 { false } else { true } }
     }
 
+    /// The calendar of the organiser knows only the address that was invited.
+    @Test(arguments: [("alias", "alias"), ("other", "main")]) func anInvitationIsAnsweredFromTheInvitedAddress(invited: String, answers: String) async throws {
+        let calendar = "BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:u\nORGANIZER:mailto:\(at("o"))\nATTENDEE:mailto:\(at(invited).uppercased())\nEND:VEVENT\nEND:VCALENDAR"
+        let service = try await service { _, path in (200, path.hasSuffix("send") ? "{}" : calendar) }
+        try await db.setIdentity(Identity(addresses: [SendAs(email: at("alias"), isDefault: false)], signature: "", signatures: []), account: "a")
+        try await db.pool.write { [db] in
+            _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(#"{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"t"},"fields":{}}"#.utf8))],
+                             bodies: [], account: "a", in: $0)
+        }
+        let message = try #require(try await db.messages(in: ThreadID(accountId: "a", threadId: "t")).first)
+        let invitation = try JSONDecoder().decode(Invitation.self, from: Data(#"{"title":"T","organizer":"\#(at("o"))","recurring":false,"allDay":false}"#.utf8))
+        let file = Attachment(attachmentId: "1", filename: "i.ics", mimeType: "text/calendar", size: 1, inline: false)
+        try await service.answer(.accepted, to: invitation, file: file, in: message, as: at("main"))
+        let sent = try #require(StubServer.sent(host, to: "POST send").first)
+        #expect(sent["from"].string?.lowercased() == (invited == answers ? at(answers) : nil))
+        #expect(sent["messageHtml"].string?.lowercased().contains(at(answers)) == true)
+    }
+
     @Test func aMessageTheServerNoLongerHasIsAnError() async throws {
         let service = try await service { _, _ in (200, #"{"changes":[],"bodies":[],"unresolved":[{"key":{"accountId":"a","messageId":"m"},"reason":"not_found"}]}"#) }
         try await db.pool.write { [db] in

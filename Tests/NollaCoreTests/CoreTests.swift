@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import ImageIO
 import Testing
 @testable import NollaCore
 
@@ -170,6 +171,34 @@ private extension Filter {
         #expect(!HTML.hasRemoteContent(mail))
         #expect(!HTML.document(html: mail, text: nil, remoteContent: true, showQuote: true).contains("https://x"))
         #expect(HTML.hasRemoteContent(#"<img src="https://x/a.png" width="100" height="1">"#))
+        for hidden in [#"style="width:1px;height:1px""#, #"width=1 style='border:0; height: 0'"#, #"style="display: none""#, #"style="max-width:0px;max-height:0!important""#,
+                       #"style="opacity:0;""#, #"style="VISIBILITY:hidden""#] {
+            #expect(!HTML.hasRemoteContent("<img src='https://x/t' \(hidden)>"), "\(hidden)")
+        }
+        // The last one is a picture for another screen size.
+        for seen in [#"style="width:100%;height:1px""#, #"style="width:10px;height:10px""#, #"style="opacity:0.9""#, #"style="line-height:1;border-width:1px""#, #"class="phone" style="display:none""#] {
+            #expect(HTML.hasRemoteContent("<img src='https://x/t' \(seen)>"), "\(seen)")
+        }
+    }
+
+    @Test func aPhotoLosesOnlyItsPlace() throws {
+        func photo(_ type: String) throws -> Data {
+            let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let data = NSMutableData(), target = try #require(CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+            CGImageDestinationAddImage(target, try #require(context.makeImage()), [
+                kCGImagePropertyOrientation: 6, kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 61.5, kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitude: 23.8, kCGImagePropertyGPSLongitudeRef: "E"],
+            ] as CFDictionary)
+            #expect(CGImageDestinationFinalize(target))
+            return data as Data
+        }
+        for type in ["public.jpeg", "public.heic", "public.png"] {
+            let original = try photo(type), clean = try #require(Photo.withoutPlace(original))
+            #expect(Photo.hasPlace(original) && !Photo.hasPlace(clean), "\(type)")
+            let source = try #require(CGImageSourceCreateWithData(clean as CFData, nil)), about = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            // Without this a photo would lie on its side.
+            #expect(about[kCGImagePropertyOrientation] as? Int == 6 && about[kCGImagePropertyPixelWidth] as? Int == 8)
+        }
+        #expect(Photo.withoutPlace(Data("no picture".utf8)) == Data("no picture".utf8))
     }
 
     @Test func tagsCannotBePutTogetherFromPieces() {
@@ -297,6 +326,10 @@ private extension Filter {
 }
 
 @Suite struct ExtrasTests {
+    @Test func anInvitationKnowsWhoWasInvited() {
+        #expect(CalendarReply.invited(in: "ORGANIZER:mailto:o@x\r\nATTENDEE;CN=Ada;PARTSTAT=NEEDS-ACTION:MAILTO:ada@x\r\nATTENDEE;CN=\"A: mailto:b\":mai\r\n lto:Bo@x\r\n") == ["ada@x", "Bo@x"])
+    }
+
     @Test func calendarReplyKeepsTheEventAndDropsTheRest() throws {
         let invitation = """
             BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Helsinki\r\nBEGIN:STANDARD\r\nDTSTART:19701025T040000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\

@@ -20,6 +20,14 @@ struct ComposeRequest: Codable, Hashable, Identifiable {
 
     init(kept: KeptMessage) { (self.kept, accountId) = (kept, kept.accountId) }
     init(accountId: String?, to: String = "") { (self.accountId, self.to) = (accountId, to) }
+    /// Everything a mailto link asks for. The user sees all of it before anything is sent.
+    init(accountId: String?, mailto url: URL) {
+        self.accountId = accountId
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        func value(_ name: String) -> String { parts?.queryItems?.first { $0.name.lowercased() == name }?.value ?? "" }
+        to = [parts?.path ?? "", value("to")].filter { !$0.isEmpty }.joined(separator: ", ")
+        (cc, bcc, subject, text) = (value("cc"), value("bcc"), value("subject"), value("body").replacingOccurrences(of: "\r\n", with: "\n"))
+    }
     init(kind: Kind, message: Message) { (self.kind, self.message, accountId) = (kind, message, message.accountId) }
 }
 
@@ -472,8 +480,20 @@ final class ComposeModel {
 
     func attach(_ data: Data, name: String, type: String) { attach(name: name, type: type, size: data.count) { data } }
 
+    /// A photo tells where it was taken, which the recipient has no need to know.
+    private func withoutPlace(_ data: Data, name: String) -> Data? {
+        if let clean = Photo.withoutPlace(data) { return clean }
+        app.show(Toast(text: "\(name) was not added: the place where it was taken could not be removed from it.", isError: true))
+        return nil
+    }
+
+    func attachPhoto(_ data: Data, name: String, type: String) {
+        if let data = withoutPlace(data, name: name) { attach(data, name: name, type: type) }
+    }
+
     /// Puts an image into the draft for use in the text, and returns the id the text refers to it by.
     func attachImage(_ data: Data, name: String, type: String) -> String? {
+        guard let data = withoutPlace(data, name: name) else { return nil }
         let id = "\(UUID().uuidString.lowercased())@nolla"
         images[id] = data
         pictures.insert(id)

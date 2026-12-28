@@ -107,9 +107,9 @@ struct AssistantView: View {
 
     private func open(_ url: URL, from account: String) -> OpenURLAction.Result {
         switch url.scheme?.lowercased() {
-        case "https", "http": return .systemAction
+        case "https", "http", "tel": return .systemAction
         case "mailto":
-            window.app.openComposer(ComposeRequest(accountId: account, to: URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? ""))
+            window.app.openComposer(ComposeRequest(accountId: account, mailto: url))
             return .handled
         default: return .discarded
         }

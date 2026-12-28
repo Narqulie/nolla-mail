@@ -156,7 +156,7 @@ struct PhoneComposer: View {
                         throw MailError.server("The photo could not be read.")
                     }
                     let name = "Photo \(index + 1).\(type.preferredFilenameExtension ?? "jpg")"
-                    if inText { editor.view?.insert(data, name: name, type: mime) } else { model.attach(data, name: name, type: mime) }
+                    if inText { editor.view?.insert(data, name: name, type: mime) } else { model.attachPhoto(data, name: name, type: mime) }
                 } catch { AppModel.shared.show(error) }
             }
         }

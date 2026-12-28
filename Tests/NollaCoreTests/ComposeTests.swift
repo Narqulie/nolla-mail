@@ -153,6 +153,12 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(await model.send())
     }
 
+    @Test func aMailtoLinkBringsAllItAsksFor() throws {
+        let request = ComposeRequest(accountId: "a", mailto: try #require(URL(string: "mailto:a%2Bb@x?Subject=Peru%20C++&body=Hei%0D%0A%C3%A4&cc=c@x&bcc=d@x&to=e@x&attach=/etc/passwd")))
+        #expect([request.to, request.cc, request.bcc, request.subject, request.text] == ["a+b@x, e@x", "c@x", "d@x", "Peru C++", "Hei\nä"])
+        #expect(ComposeRequest(accountId: "a", mailto: try #require(URL(string: "mailto:a@x"))).to == "a@x")
+    }
+
     /// On a bad connection the sender's own address has to do, as it does without one.
     @Test func sendDoesNotWaitLongForTheReplyAddress() async throws {
         let answer = DispatchSemaphore(value: 0)

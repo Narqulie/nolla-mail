@@ -212,17 +212,22 @@ extension MailService {
     }
 
     /// Mails the answer to the organiser, as Inbox Zero does for accounts without a connected calendar.
-    public func answer(_ response: Invitation.Response, to invitation: Invitation, file: Attachment, in message: Message, as email: String) async throws {
+    public func answer(_ response: Invitation.Response, to invitation: Invitation, file: Attachment, in message: Message, as main: String) async throws {
         let calendar = String(decoding: try await attachment(file, of: message), as: UTF8.self)
+        // The invitation can have gone to another address of the user, and the organiser's calendar knows only that one.
+        let own = (try? await database.identity(account: message.accountId))??.addresses.map(\.email) ?? []
+        let email = CalendarReply.invited(in: calendar).first { invited in ([main] + own).contains { $0.lowercased() == invited.lowercased() } } ?? main
         guard let reply = CalendarReply.make(for: calendar, attendee: email, response: response) else {
             throw MailError.server("This invitation cannot be answered from here. Open it in your calendar.")
         }
-        _ = try await server.data("POST", "/api/messages/send", account: message.accountId, body: Server.json([
+        var mail: [String: Any] = [
             "to": invitation.organizer, "subject": "\(response.title): \(invitation.title)",
             "messageHtml": "<p>\(HTML.escape(email)): \(response.title.lowercased()).</p>",
             "attachments": [["filename": "reply.ics", "content": Data(reply.utf8).base64EncodedString(),
                              "contentType": "text/calendar; method=REPLY; charset=UTF-8"]],
-        ]))
+        ]
+        if email != main { mail["from"] = email }
+        _ = try await server.data("POST", "/api/messages/send", account: message.accountId, body: Server.json(mail))
     }
 
     /// The message as it was received, for saving.
@@ -266,9 +271,7 @@ public struct Invitation: Decodable, Hashable, Sendable {
 /// The iCalendar answer to an invitation (RFC 5546 REPLY).
 enum CalendarReply {
     static func make(for calendar: String, attendee: String, response: Invitation.Response, now: Date = .now) -> String? {
-        // Long lines continue on the next one after a space or tab.
-        // CRLF is one character to Swift, so it is made plain first.
-        let lines = calendar.replacingOccurrences(of: "\r\n", with: "\n").replacing(/\n[ \t]/, with: "").split(whereSeparator: \.isNewline).map(String.init)
+        let lines = lines(of: calendar)
         guard let start = lines.firstIndex(of: "BEGIN:VEVENT"), let end = lines.firstIndex(of: "END:VEVENT"), start < end,
               lines.filter({ $0 == "BEGIN:VEVENT" }).count == 1, lines.contains("METHOD:REQUEST"),
               attendee.wholeMatch(of: /[^\s:;,"<>]+@[^\s:;,"<>]+/) != nil else { return nil }
@@ -289,6 +292,20 @@ enum CalendarReply {
         let result = ["BEGIN:VCALENDAR", "PRODID:-//Nolla//EN", "VERSION:2.0", "METHOD:REPLY"] + zones + ["BEGIN:VEVENT"] + copied
             + ["DTSTAMP:\(stamp)", "ATTENDEE;PARTSTAT=\(status):mailto:\(attendee)", "END:VEVENT", "END:VCALENDAR"]
         return result.map(fold).joined(separator: "\r\n") + "\r\n"
+    }
+
+    private static func lines(of calendar: String) -> [String] {
+        // Long lines continue on the next one after a space or tab.
+        // CRLF is one character to Swift, so it is made plain first.
+        calendar.replacingOccurrences(of: "\r\n", with: "\n").replacing(/\n[ \t]/, with: "").split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    /// The addresses that were invited.
+    static func invited(in calendar: String) -> [String] {
+        lines(of: calendar).compactMap { line in
+            guard line.uppercased().hasPrefix("ATTENDEE"), let start = line.range(of: "mailto:", options: [.caseInsensitive, .backwards]) else { return nil }
+            return String(line[start.upperBound...])
+        }
     }
 
     /// Lines may hold 75 bytes.

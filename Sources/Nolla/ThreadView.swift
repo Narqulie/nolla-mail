@@ -177,8 +177,8 @@ struct MessageView: View {
                 .font(.callout).controlSize(.small)
             }
             MailWebView(html: HTML.document(html: translation == nil ? content.html : nil, text: translation ?? content.text, remoteContent: images, showQuote: showQuote || isFirst),
-                        height: $height, inline: { await inline($0, in: content) }) { address in
-                app.openComposer(ComposeRequest(accountId: message.accountId, to: address))
+                        height: $height, inline: { await inline($0, in: content) }) { link in
+                app.openComposer(ComposeRequest(accountId: message.accountId, mailto: link))
             }
             .frame(height: height)
             .clipShape(.rect(cornerRadius: 10))

@@ -16,9 +16,12 @@ public enum HTML {
             || html.contains(/(?i)url\(\s*+["']?\s*+(https?:)?\/\//)
     }
 
-    /// Images of one pixel only tell the sender that the mail was opened, so they are never loaded.
+    /// Images of one pixel, and hidden ones, only tell the sender that the mail was opened, so they are never loaded.
     private static func isPixel(_ image: String) -> Bool {
-        image.contains(/(?i)\swidth\s*=\s*["']?[01](px)?["'\s>\/]/) && image.contains(/(?i)\sheight\s*=\s*["']?[01](px)?["'\s>\/]/)
+        if image.contains(/(?i)\swidth\s*=\s*["']?[01](px)?["'\s>\/]|["'\s;](max-)?width\s*:\s*[01](px)?\s*[;"'!]/),
+           image.contains(/(?i)\sheight\s*=\s*["']?[01](px)?["'\s>\/]|["'\s;](max-)?height\s*:\s*[01](px)?\s*[;"'!]/) { return true }
+        // Newsletters hide the picture for the other screen size too, and show it by its class.
+        return image.contains(/(?i)["'\s;](display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0\s*[;"'!])/) && !image.contains(/(?i)\s(class|id)\s*=/)
     }
 
     /// Where quoted earlier mail starts, if the message has any.

@@ -9,7 +9,7 @@ struct MailWebView {
     @Binding var height: CGFloat
     /// Finds an image inside the message by its content id.
     let inline: (String) async -> (Data, String)?
-    let mailto: (String) -> Void
+    let mailto: (URL) -> Void
 
     #if os(macOS)
     private static let fit = ""
@@ -118,11 +118,19 @@ struct MailWebView {
             return nil
         }
 
+        /// The system can stop the process that draws the page, for example when memory is short. A page that stops it itself is not tried again.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard revived < .now - 10 else { return }
+            (revived, shown) = (.now, nil)
+            parent.update(webView, self)
+        }
+        private var revived = Date.distantPast
+
         private func open(_ url: URL?) {
             guard let url else { return }
             switch url.scheme?.lowercased() {
-            case "http", "https": Platform.open(url)
-            case "mailto": parent.mailto(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "")
+            case "http", "https", "tel": Platform.open(url)
+            case "mailto": parent.mailto(url)
             default: break
             }
         }

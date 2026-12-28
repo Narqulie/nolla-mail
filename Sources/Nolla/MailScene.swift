@@ -16,9 +16,8 @@ struct MailDialogs: ViewModifier {
                 Button("Unsubscribe and Archive Their Mail") { model.unsubscribe(prompt, archive: true) }
             } else if let address = prompt.mailto {
                 Button("Write to Unsubscribe") {
-                    let parts = URLComponents(url: address, resolvingAgainstBaseURL: false)
-                    var request = ComposeRequest(accountId: prompt.message.accountId, to: parts?.path ?? "")
-                    request.subject = parts?.queryItems?.first { $0.name.lowercased() == "subject" }?.value ?? "unsubscribe"
+                    var request = ComposeRequest(accountId: prompt.message.accountId, mailto: address)
+                    if request.subject.isEmpty { request.subject = "unsubscribe" }
                     app.openComposer(request)
                 }
             }
