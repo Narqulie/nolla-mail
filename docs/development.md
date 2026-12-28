@@ -48,7 +48,7 @@ xcrun devicectl device install app --device <udid> build/Device/Build/Products/R
 ```
 
 - On the Mac the selected conversation is open. On the iPhone `WindowModel.opened` is, because its list clears the selection after every tap.
-- A pull to refresh must not end while a finger is down. On iOS 27.2 the blur behind the navigation bar then stays about 60 points too tall when nothing stands above the list. `PhoneList` waits for the list to come to rest.
+- The system's blur at the top of an iPhone's list can stay stretched over the rows after a refresh (iOS 27.2). `topBar` hides it and lays `TopFade` there, whose height follows the bars and nothing else.
 - UIKit stops the app when a notification delegate's `async` form finishes off the main thread. Use the completion handlers.
 - A card of the assistant has no Send on the iPhone. The server lists it as waiting after another device has sent it.
 - New mail comes when the app is opened, unless the server has an Apple push key. Push also needs an App ID with that capability: build with `PUSH_ENTITLEMENTS=Resources/Phone.entitlements`.

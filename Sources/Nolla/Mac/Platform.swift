@@ -97,6 +97,8 @@ extension View {
     func dialog() -> some View { self }
     /// A row to press. A finger needs more room than a pointer.
     func pressable() -> some View { self }
+    /// What stands above a list and stays there.
+    func topBar(@ViewBuilder _ bar: () -> some View) -> some View { safeAreaBar(edge: .top, content: bar) }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View { frame(width: width, alignment: .leading) }
 }

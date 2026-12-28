@@ -143,15 +143,10 @@ private struct PhoneList: View {
 
     var body: some View {
         Group {
-            if model.place == .scheduled, !model.isSearching { ScheduledList(model: model) } else { ThreadList(model: model) }
+            if model.place == .scheduled, !model.isSearching { ScheduledList(model: model).topBar { EmptyView() } } else { ThreadList(model: model) }
         }
         .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
-        .refreshable {
-            await app.service?.catchUp(within: 15)
-            // A refresh that ends under a finger leaves the blur of the navigation bar stretched over the list (iOS 27.2).
-            while scrolling, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-        }
-        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
+        .refreshable { await app.service?.catchUp(within: 15) }
         .navigationTitle(model.title)
         .navigationSubtitle(status)
         .navigationBarTitleDisplayMode(.inline)
@@ -195,8 +190,6 @@ private struct PhoneList: View {
         }
         .onChange(of: model.selection) { if model.selecting, model.selection.isEmpty, model.panel == nil, acted { stopEditing() } }
     }
-
-    @State private var scrolling = false
 
     /// Set once an action has been run on the selection, which ends selecting when the mail leaves the list.
     @State private var acted = false

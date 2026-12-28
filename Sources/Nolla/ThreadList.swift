@@ -54,7 +54,7 @@ struct ThreadList: View {
             .onChange(of: model.selection) { if model.selection.count == 1, let id = model.selection.first { proxy.scrollTo(id) } }
         }
         .overlay { if model.threads.isEmpty { empty } }
-        .safeAreaBar(edge: .top) {
+        .topBar {
             VStack(spacing: 0) {
                 ForEach(model.accounts) { state in
                     if case .problem(let text) = app.status[state.id] { problem(text, account: state.account.email) }
