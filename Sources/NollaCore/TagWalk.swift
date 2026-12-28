@@ -137,14 +137,12 @@ extension HTML {
                 out.append(ends ? UInt8(ascii: "\n") : UInt8(ascii: " "))
             }
         }
-        var text = String(decoding: out, as: UTF8.self)
-        // "&amp;" comes last, or "&amp;lt;" would turn into a tag.
-        for (entity, char) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] {
-            text = text.replacingOccurrences(of: entity, with: char)
-        }
+        let text = String(decoding: decoded(out), as: UTF8.self)
         // Runs of space become one, or a line break when there is one in them.
         var result = String.UnicodeScalarView(), gap: Unicode.Scalar?
         for scalar in text.unicodeScalars {
+            // Filler in the previews of newsletters. Inside a word some languages need it.
+            if unseen.contains(scalar.value), gap != nil || result.isEmpty { continue }
             if scalar.value <= 32 || (scalar.value > 127 && scalar.properties.isWhitespace) {
                 if gap != "\n" { gap = scalar == "\n" || scalar == "\r" ? "\n" : " " }
                 continue
@@ -155,4 +153,47 @@ extension HTML {
         }
         return String(result)
     }
+
+    /// Replaces letters written as codes, such as "&auml;" and "&#228;". Each is read once, or "&amp;lt;" would turn into a tag.
+    private static func decoded(_ bytes: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = [], rest = bytes[...]
+        while let start = rest.firstIndex(of: UInt8(ascii: "&")) {
+            out += rest[..<start]
+            let after = rest[(start + 1)...]
+            guard let end = after.prefix(10).firstIndex(of: UInt8(ascii: ";")), let letter = letter(String(decoding: after[..<end], as: UTF8.self)) else {
+                out.append(UInt8(ascii: "&"))
+                rest = after
+                continue
+            }
+            out += Character(letter).utf8
+            rest = after[(end + 1)...]
+        }
+        return out + rest
+    }
+
+    private static func letter(_ code: String) -> Unicode.Scalar? {
+        guard code.hasPrefix("#") else { return letters[code] }
+        let number = code.dropFirst(), hex = number.first == "x" || number.first == "X"
+        return (hex ? UInt32(number.dropFirst(), radix: 16) : UInt32(number)).flatMap { $0 == 0 ? nil : Unicode.Scalar($0) }
+    }
+
+    /// Characters without any width: soft hyphens and joiners.
+    private static let unseen: Set<UInt32> = [0xAD, 0x34F, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF]
+
+    private static let letters: [String: Unicode.Scalar] = {
+        // The names of the characters from 160 to 255, in order.
+        let latin = """
+            nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot \
+            cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml \
+            Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig \
+            agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute \
+            ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml
+            """.split(separator: " ").enumerated().map { (String($1), Unicode.Scalar(UInt8(160 + $0))) }
+        let others: [(String, Unicode.Scalar)] = [
+            ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("amp", "&"), ("ndash", "–"), ("mdash", "—"), ("lsquo", "‘"), ("rsquo", "’"),
+            ("ldquo", "“"), ("rdquo", "”"), ("bdquo", "„"), ("hellip", "…"), ("bull", "•"), ("euro", "€"), ("trade", "™"), ("Scaron", "Š"),
+            ("scaron", "š"), ("zwnj", "\u{200C}"), ("zwj", "\u{200D}"),
+        ]
+        return Dictionary(uniqueKeysWithValues: latin + others)
+    }()
 }

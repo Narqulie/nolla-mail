@@ -96,6 +96,36 @@ private extension Filter {
         #expect(try await threads(db, .typed("\"*) OR (")).isEmpty)
     }
 
+    /// SQLite lowers only A to Z by itself.
+    @Test func finnishLettersAreFoundInEitherCase() async throws {
+        let db = try MailDatabase()
+        try await db.setAccounts([Account(id: "a", email: "a", provider: "google", disconnected: false)])
+        try await apply(db, patch("m1", thread: "t", fields(subject: "ÄÄNITYS", from: "Äijälä Örn <\(at("orn"))>")),
+                        bodies: [BodyObservation(key: .init(accountId: "a", messageId: "m1"), text: "Hei")])
+        for search in ["from:äijälä", "from:ÄIJÄLÄ", "subject:äänitys", "äänitys"] { #expect(try await threads(db, .typed(search)) == ["t"], "\(search)") }
+        #expect(try await db.contacts(matching: "äij").count == 1)
+    }
+
+    /// Mail stored by an earlier version was indexed with its codes.
+    @Test func storedMailIsIndexedAgainOnce() async throws {
+        let db = try MailDatabase()
+        try await apply(db, patch("m1", fields()), bodies: [BodyObservation(key: .init(accountId: "a", messageId: "m1"), html: "<p>P&auml;&auml;t&ouml;s</p>")])
+        try await db.pool.write { try $0.execute(sql: """
+            INSERT OR REPLACE INTO messageText (rowid, subject, people, body) SELECT pk, '', '', 'P&auml;&auml;t&ouml;s' FROM message;
+            DELETE FROM grdb_migrations WHERE identifier = 'v5';
+            """) }
+        #expect(try await threads(db, .typed("päätös")) == [])
+        try MailDatabase.migrator.migrate(db.pool)
+        #expect(try await threads(db, .typed("päätös")) == ["t1"])
+        #expect(try await threads(db, .typed("hello")) == ["t1"])
+    }
+
+    @Test func lettersWrittenAsCodesAreRead() {
+        #expect(HTML.plainText("<p>&Auml;ij&auml;l&auml; &#228;&#xE4;&#xe4; &euro;5 &amp;auml; &ouml&nbsp;&nosuch; & &#0; &#99999999;</p>") == "Äijälä äää €5 &auml; &ouml &nosuch; & &#0; &#99999999;")
+        // Newsletters fill the preview with these, which nobody can see.
+        #expect(HTML.plainText("News&nbsp;&#847;&zwnj;&nbsp;&shy;") == "News")
+    }
+
     /// Signing out leaves nothing, whatever tables a later version adds.
     @Test func erasingEmptiesEveryTable() async throws {
         let db = try MailDatabase()

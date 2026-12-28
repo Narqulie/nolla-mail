@@ -58,10 +58,10 @@ public indirect enum Filter: Hashable, Sendable {
         case .folder(let value): return "\(t).folderId = \(value)"
         case .label(let id):
             return "\(t).pk IN (SELECT messagePk FROM messageLabel WHERE labelId = \(id))"
-        case .from(let value): return "instr(lower(\(t).sender), \(value.lowercased())) > 0"
+        case .from(let value): return "instr(swiftLowercaseString(\(t).sender), \(value.lowercased())) > 0"
         case .to(let value):
-            return "(instr(lower(\(t).recipients), \(value.lowercased())) > 0 OR instr(lower(\(t).cc), \(value.lowercased())) > 0)"
-        case .subject(let value): return "instr(lower(\(t).subject), \(value.lowercased())) > 0"
+            return "(instr(swiftLowercaseString(\(t).recipients), \(value.lowercased())) > 0 OR instr(swiftLowercaseString(\(t).cc), \(value.lowercased())) > 0)"
+        case .subject(let value): return "instr(swiftLowercaseString(\(t).subject), \(value.lowercased())) > 0"
         case .before(let ms): return "\(t).receivedAt < \(ms)"
         case .largerThan(let bytes):
             return """

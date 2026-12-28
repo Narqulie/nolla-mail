@@ -125,7 +125,7 @@ public final class MailDatabase: Sendable {
         try Self.migrator.migrate(pool)
     }
 
-    private static var migrator: DatabaseMigrator {
+    static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.execute(sql: """
@@ -175,6 +175,13 @@ public final class MailDatabase: Sendable {
         }
         migrator.registerMigration("v4") { db in
             try db.execute(sql: "ALTER TABLE account ADD COLUMN identity TEXT")
+        }
+        migrator.registerMigration("v5") { db in
+            // Letters written as codes were not read before, so mail with an HTML body only is indexed again.
+            let rows = try Row.fetchCursor(db, sql: "SELECT pk, confirmed, html FROM message JOIN body ON messagePk = pk WHERE html IS NOT NULL AND text IS NULL")
+            while let row = try rows.next() {
+                try index(HTML.plainText(unpack(row["html"]) ?? ""), of: decode(row["confirmed"]), pk: row["pk"], in: db)
+            }
         }
         return migrator
     }
@@ -265,7 +272,7 @@ public final class MailDatabase: Sendable {
                 SELECT person FROM (
                     SELECT sender AS person, 1 AS weight FROM message WHERE sent = 0 AND spam = 0 AND trash = 0
                     UNION ALL SELECT j.value, 5 FROM message m, json_each(m.recipients) j WHERE m.sent = 1
-                ) WHERE instr(lower(person), ?) > 0 GROUP BY person ORDER BY SUM(weight) DESC LIMIT ?
+                ) WHERE instr(swiftLowercaseString(person), ?) > 0 GROUP BY person ORDER BY SUM(weight) DESC LIMIT ?
                 """, arguments: [text.lowercased(), limit])
         }
     }
@@ -457,9 +464,12 @@ public final class MailDatabase: Sendable {
         try db.execute(sql: "INSERT OR REPLACE INTO body VALUES (?, ?, ?, ?)",
                        arguments: [pk, Self.pack(body.html), Self.pack(body.text), try Self.encode(body.attachments ?? [])])
         try db.execute(sql: "DELETE FROM missingBody WHERE messagePk = ?", arguments: [pk])
+        try Self.index(body.words ?? fields.preview, of: fields, pk: pk, in: db)
+    }
+
+    private static func index(_ text: String, of fields: MessageFields, pk: Int64, in db: Database) throws {
         try db.execute(sql: "INSERT OR REPLACE INTO messageText (rowid, subject, people, body) VALUES (?, ?, ?, ?)",
-                       arguments: [pk, fields.subject, ([fields.from] + fields.to + fields.cc).joined(separator: " "),
-                                   body.words ?? fields.preview])
+                       arguments: [pk, fields.subject, ([fields.from] + fields.to + fields.cc).joined(separator: " "), text])
     }
 
     /// Recomputes the visible state of messages: the confirmed state with pending operations applied in order.
