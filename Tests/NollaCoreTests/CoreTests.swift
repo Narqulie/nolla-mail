@@ -279,6 +279,7 @@ private extension Filter {
     }
 
     @Test func sendWarnings() {
+        #expect(SendWarning.find(in: "[Name], thank you for your message", hasFiles: false) != nil)
         #expect(SendWarning.find(in: "Liitteenä sopimus", hasFiles: false) != nil)
         #expect(SendWarning.find(in: "See the attached file", hasFiles: false) != nil)
         #expect(SendWarning.find(in: "See the attached file", hasFiles: true) == nil)

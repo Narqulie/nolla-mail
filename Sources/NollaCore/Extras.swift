@@ -371,9 +371,8 @@ public enum SendWarning {
             return "The message speaks of a file, but there is none."
         }
         // "[name]" from a template. A number in brackets is a footnote.
-        if let blank = text.split(separator: "[").dropFirst().lazy.compactMap({ $0.split(separator: "]", maxSplits: 1, omittingEmptySubsequences: false) })
-            .first(where: { $0.count == 2 && $0[0].count <= 40 && $0[0].first?.isLetter == true && !$0[0].contains(where: \.isNewline) }) {
-            return "There is a blank to fill in: [\(blank[0])]"
+        if let blank = text.firstMatch(of: /\[(\p{L}[^\[\]\v]{0,39})\]/) {
+            return "There is a blank to fill in: [\(blank.1)]"
         }
         return nil
     }
