@@ -21,6 +21,8 @@ final class AppModel {
     private(set) var service: MailService?
     private(set) var accounts: [MailDatabase.AccountState] = []
     private(set) var status: [String: AccountStatus] = [:]
+    /// Why the last try to reach the server at the start failed.
+    private(set) var startProblem: String?
     private(set) var toast: Toast?
     /// The messages in open windows.
     var composing: [ComposeModel] = []
@@ -119,14 +121,18 @@ final class AppModel {
                 Task { [weak self] in
                     try? await service.startOffline()
                     // Retried until the server answers, since labels, tabs and new accounts come with it.
+                    var pause = 30.0
                     while !Task.isCancelled {
                         do {
                             try await service.start()
+                            self?.startProblem = nil
                             return
                         } catch MailError.signedOut {
                             self?.handle(.signedOut)
                             return
-                        } catch { try? await Task.sleep(for: .seconds(30)) }
+                        } catch { self?.startProblem = error.localizedDescription }
+                        try? await Task.sleep(for: .seconds(pause))
+                        pause = min(900, pause * 2)
                     }
                 },
             ]
@@ -158,6 +164,7 @@ final class AppModel {
         self.service = nil
         (accounts, unsent) = ([], [])
         status = [:]
+        startProblem = nil
         undoStack = []
         undoTitle = nil
         Platform.setBadge(0)
@@ -215,7 +222,7 @@ final class AppModel {
     func refreshSettings() {
         guard let service, settingsRead < .now - 300 else { return }
         settingsRead = .now
-        Task { await service.refreshSettings() }
+        Task { do { try await service.refreshSettings() } catch { settingsRead = .distantPast } }
     }
 
     func send(_ mail: OutgoingMail, account: String, reopen: @escaping () -> Void) async throws {

@@ -348,9 +348,10 @@ public actor Engine {
         return true
     }
 
-    /// Fetches bodies for the reader or the backlog. Only bodies are kept: the metadata that comes along may be older
-    /// than what a parallel step has already saved.
-    func loadBodies(_ ids: [String]) async throws {
+    /// Fetches bodies for the reader or the backlog, and returns the ids of messages the server does not have.
+    /// Only bodies are kept: the metadata that comes along may be older than what a parallel step has already saved.
+    @discardableResult
+    func loadBodies(_ ids: [String]) async throws -> [String] {
         let result: HydrationResult = try await mail("hydration", units: ids.count * Self.unitsPerMessage, [
             "session": session, "purpose": "body", "keys": ids.map { ["accountId": account, "messageId": $0] },
         ])
@@ -362,6 +363,7 @@ public actor Engine {
                                arguments: [id, key])
             }
         }
+        return result.unresolved.map(\.key.messageId)
     }
 
     /// Completes a conversation with messages older than the local copy reaches.

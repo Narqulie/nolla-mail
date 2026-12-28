@@ -156,7 +156,7 @@ extension MailService {
 
     public func addSplit(preset: String, account: String) async throws {
         try await save(try await server.mail("splits", account: account, ["presetId": preset]), account: account)
-        await refreshSettings()
+        try? await refreshSettings()
     }
 
     /// Creates the tab when it has no id yet.
@@ -183,8 +183,7 @@ extension MailService {
 
     public func createLabel(_ name: String, account: String) async throws {
         _ = try await server.data("POST", "/api/labels/create", account: account, body: Server.json(["name": name]))
-        let labels: LabelsResponse = try await server.get("/api/labels", account: account)
-        try await database.setLabels(labels.labels, account: account)
+        try await refreshLabels(account)
     }
 
     public func labelId(_ name: String, account: String) async throws -> String? {

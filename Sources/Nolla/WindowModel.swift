@@ -85,6 +85,8 @@ final class WindowModel {
     private(set) var openBundles: Set<String> = []
     private(set) var loaded = false
     private(set) var searchingServer = false
+    /// A server could not be asked, so older mail can be missing from the search.
+    private(set) var searchFellShort = false
     private(set) var unread: [String: Int] = [:]
     var selection: Set<ThreadID> = [] { didSet { if selection != oldValue { selectionChanged() } } }
 
@@ -313,7 +315,7 @@ final class WindowModel {
     }
 
     private func searchChanged() {
-        hits = [:]
+        (hits, searchFellShort) = ([:], false)
         reset()
         searchTask?.cancel()
         searchingServer = false
@@ -327,7 +329,7 @@ final class WindowModel {
             let found = await service.search(queries, accounts: accounts)
             guard !Task.isCancelled else { return }
             searchingServer = false
-            hits = found
+            (hits, searchFellShort) = (found.found, !found.complete)
             observe()
         }
     }

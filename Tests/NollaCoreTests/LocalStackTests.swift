@@ -191,7 +191,7 @@ struct LocalStackTests {
 
         // The whole mailbox answers a search by person.
         let found = await service.search([account: SearchQuery("from:developer@example.com")], accounts: [account_])
-        #expect(found[account]?.isEmpty == false)
+        #expect(found.complete && found.found[account]?.isEmpty == false)
 
         // A tab and a label come and go.
         try await service.createLabel("Nolla \(tag)", account: account)

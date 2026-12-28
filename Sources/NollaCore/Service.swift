@@ -25,7 +25,7 @@ public final class MailService: Sendable {
     public func start() async throws {
         try await refreshAccounts()
         for engine in await engines.all.values { await engine.start() }
-        await refreshSettings()
+        try await refreshSettings()
     }
 
     /// Starts with the accounts known from last time, so the app works without a connection.
@@ -57,19 +57,28 @@ public final class MailService: Sendable {
         await engines.set(all)
     }
 
-    /// Labels, tabs, addresses and signatures. A failure keeps the ones from last time.
-    public func refreshSettings() async {
+    /// Labels, tabs, addresses and signatures. What fails keeps its last state, and is reported once all have been tried.
+    public func refreshSettings() async throws {
+        var failure: (any Error)?
         for id in await engines.all.keys {
-            if let settings: MailSettings = try? await server.get("/api/mail/settings", account: id) {
-                try? await database.setSplits(settings.splits, account: id)
-                try? await database.setPreferences(.init(bundleInbox: settings.bundleInbox ?? false,
-                                                         groupBySender: settings.groupBySender ?? false), account: id)
+            for part in [refreshTabs, refreshLabels, { _ = try await self.refreshIdentity(account: $0) }] {
+                // Asking again does not help a mailbox the server has lost access to, and the list says so already.
+                do { try await part(id) } catch MailError.reconnectAccount {} catch { failure = error }
             }
-            if let labels: LabelsResponse = try? await server.get("/api/labels", account: id) {
-                try? await database.setLabels(labels.labels, account: id)
-            }
-            _ = try? await refreshIdentity(account: id)
         }
+        // Whether the session has ended is for the engines to say.
+        if let failure { throw MailError.noVerdict(failure.localizedDescription) }
+    }
+
+    private func refreshTabs(_ account: String) async throws {
+        let settings: MailSettings = try await server.get("/api/mail/settings", account: account)
+        try await database.setSplits(settings.splits, account: account)
+        try await database.setPreferences(.init(bundleInbox: settings.bundleInbox ?? false, groupBySender: settings.groupBySender ?? false), account: account)
+    }
+
+    func refreshLabels(_ account: String) async throws {
+        let labels: LabelsResponse = try await server.get("/api/labels", account: account)
+        try await database.setLabels(labels.labels, account: account)
     }
 
     public func stop() async {
@@ -137,15 +146,17 @@ public final class MailService: Sendable {
     // MARK: Reading
 
     public func loadBody(_ message: Message) async throws {
-        try await engines.all[message.accountId]?.loadBodies([message.id])
+        guard let missing = try await engines.all[message.accountId]?.loadBodies([message.id]), missing.isEmpty else {
+            throw MailError.server("This message is no longer in the mailbox.")
+        }
     }
 
     public func completeThread(_ id: ThreadID) async throws {
         try await engines.all[id.accountId]?.completeThread(id.threadId)
     }
 
-    /// Ids the server found, per account. Accounts that fail to answer are left out.
-    public func search(_ queries: [String: SearchQuery], accounts: [Account]) async -> [String: [String]] {
+    /// Ids the server found, per account, and whether every account could be asked.
+    public func search(_ queries: [String: SearchQuery], accounts: [Account]) async -> (found: [String: [String]], complete: Bool) {
         let all = await engines.all
         return await withTaskGroup(of: (String, [String])?.self) { group in
             for account in accounts {
@@ -154,7 +165,7 @@ public final class MailService: Sendable {
             }
             var found: [String: [String]] = [:]
             for await case let (id, ids)? in group { found[id] = ids }
-            return found
+            return (found, found.count == queries.count)
         }
     }
 

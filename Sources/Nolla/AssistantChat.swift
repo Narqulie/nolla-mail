@@ -123,7 +123,7 @@ final class AssistantChat {
         guard let reply = messages.last, !reply.isUser, let service = window.app.service else { return }
         let done = reply.tools.filter { !$0.running && $0.problem == nil }
         if done.contains(where: { ["manageSplitInbox", "updateAssistantSettings", "createRule", "updateRule", "manageInbox"].contains($0.name) }) {
-            await service.refreshSettings()
+            try? await service.refreshSettings()
         }
         if let tab = done.last(where: { $0.name == "manageSplitInbox" && ["create", "update"].contains($0.output["action"].string) })?.output["split"]["name"].string {
             for _ in 0..<20 where !window.inboxTabs.contains(tab) { try? await Task.sleep(for: .milliseconds(100)) }

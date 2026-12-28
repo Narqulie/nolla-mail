@@ -164,7 +164,7 @@ struct ChangesResult: Decodable {
 }
 
 struct HydrationResult: Decodable {
-    struct Unresolved: Decodable { var key: MessageKey; var reason: String }
+    struct Unresolved: Decodable { var key: MessageKey }
     var changes: [ProviderChange]
     var bodies: [BodyObservation]
     var unresolved: [Unresolved]

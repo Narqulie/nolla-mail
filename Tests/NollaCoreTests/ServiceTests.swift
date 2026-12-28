@@ -1,0 +1,54 @@
+import Foundation
+import GRDB
+import Testing
+@testable import NollaCore
+
+/// What the calls around the engine do when the server cannot, or will not, answer.
+@Suite struct ServiceTests {
+    private let db: MailDatabase
+    private let host = UUID().uuidString.lowercased()
+
+    init() async throws {
+        db = try MailDatabase()
+        try await db.setAccounts([Account(id: "a", email: "a", provider: "google", disconnected: false)])
+    }
+
+    private func service(_ answer: @escaping StubServer.Answer) async throws -> MailService {
+        let service = MailService(server: StubServer.server(host, answer), database: db)
+        try await service.startOffline()
+        await service.stop()
+        return service
+    }
+
+    private static let reconnect = #"{"error":"Authorization required.","errorCode":"NO_REFRESH_TOKEN","isKnownError":true}"#
+
+    /// On 28 December an inbox stayed without its tabs, most likely after Gmail had refused one of these.
+    @Test(arguments: [(429, "{}", true), (401, "{}", true), (401, reconnect, false)])
+    func settingsThatFailAreReportedAfterAllWereTried(status: Int, body: String, reported: Bool) async throws {
+        let service = try await service { _, path in
+            path.hasSuffix("settings") ? (status, body) : path.hasSuffix("labels") ? (200, #"{"labels":[{"id":"L","name":"Bills"}]}"#)
+                : path.hasSuffix("signature") ? (200, "{}") : path.hasSuffix("send-as") ? (200, #"{"addresses":[]}"#) : (404, "{}")
+        }
+        if reported { await #expect(throws: MailError.self) { try await service.refreshSettings() } } else { try await service.refreshSettings() }
+        #expect(try await db.pool.read { try String.fetchOne($0, sql: "SELECT labels FROM account") }?.contains("Bills") == true)
+        #expect(try await db.identity(account: "a") != nil)
+        // The app tries the start again. Whether the session has ended is not for this call to say.
+        await #expect { try await service.refreshSettings(); throw MailError.unsupported } throws: { if case MailError.signedOut = $0 { false } else { true } }
+    }
+
+    @Test func aMessageTheServerNoLongerHasIsAnError() async throws {
+        let service = try await service { _, _ in (200, #"{"changes":[],"bodies":[],"unresolved":[{"key":{"accountId":"a","messageId":"m"},"reason":"not_found"}]}"#) }
+        try await db.pool.write { [db] in
+            _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(#"{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"t"},"fields":{}}"#.utf8))],
+                             bodies: [], account: "a", in: $0)
+        }
+        let message = try #require(try await db.messages(in: ThreadID(accountId: "a", threadId: "t")).first)
+        await #expect(throws: MailError.self) { try await service.loadBody(message) }
+    }
+
+    @Test(arguments: [200, 429]) func aSearchSaysWhetherTheServerTookPart(status: Int) async throws {
+        let accounts = [Account(id: "a", email: "a", provider: "google", disconnected: false)]
+        let result = try await service { _, _ in (status, status == 200 ? #"{"threads":[]}"# : "{}") }.search(["a": SearchQuery("x")], accounts: accounts)
+        #expect(result.complete == (status == 200))
+    }
+}

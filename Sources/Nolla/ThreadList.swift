@@ -67,6 +67,11 @@ struct ThreadList: View {
                         Spacer()
                         Button("Options…") { model.searchOptionsOpen = true }.linkButton().help("Search Options (⌥⌘F)")
                     }.font(.callout).padding(.horizontal, 16).padding(.vertical, 6)
+                    if model.searchFellShort {
+                        Label("The server could not search now. Only mail on this \(Platform.device) is shown.", systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
+                    }
                 }
             }
         }
@@ -123,6 +128,8 @@ struct ThreadList: View {
                     .foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
+        } else if app.accounts.isEmpty, let problem = app.startProblem {
+            ContentUnavailableView("Your Mail Is Not Here Yet", systemImage: "wifi.exclamationmark", description: Text("\(problem) Nolla keeps trying."))
         } else if model.accounts.contains(where: { app.status[$0.id] == .syncing }) || app.accounts.isEmpty {
             VStack(spacing: 10) {
                 ProgressView()
