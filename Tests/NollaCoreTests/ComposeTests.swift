@@ -153,6 +153,42 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(await model.send())
     }
 
+    /// On a bad connection the sender's own address has to do, as it does without one.
+    @Test func sendDoesNotWaitLongForTheReplyAddress() async throws {
+        let answer = DispatchSemaphore(value: 0)
+        defer { answer.signal() }
+        let app = try await app { _, path in
+            if path.hasSuffix("/api/threads/t") { answer.wait() }
+            return (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        model.patience = .milliseconds(100)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
+        #expect(await model.send() && model.to == at("friend"))
+    }
+
+    @Test func theSameReplyAddressInAnotherFormChangesNothing() async throws {
+        let app = try await app { _, path in
+            path.hasSuffix("/api/threads/t") ? (200, #"{"thread":{"messages":[{"id":"m","headers":{"reply-to":"\#(at("friend"))"}}]}}"#) : (404, "{}")
+        }
+        let sender = "Friend <\(at("friend"))>", model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: sender, draft: false)))
+        #expect(await model.send() && model.to == sender)
+    }
+
+    /// A refusal is an answer: nothing was scheduled, so there is nothing to look for.
+    @Test func aRefusalOfSendLaterIsNotCalledUnclear() async throws {
+        let app = try await app { [draftSaved] method, path in
+            path.hasSuffix("scheduled-emails") ? (400, #"{"error":"Too far ahead.","isKnownError":true}"#) : draftSaved(method, path)
+        }
+        let model = await written(app)
+        model.sendAt = .now + 3600
+        for _ in 0..<2 {
+            #expect(await !model.send())
+            #expect(app.toast?.text == "Too far ahead.")
+        }
+    }
+
     private func twoAccounts(_ answer: @escaping StubServer.Answer) async throws -> AppModel {
         let accounts = ["a", "b"].map { Account(id: $0, email: at($0), provider: "google", disconnected: false) }
         try await db.setAccounts(accounts)
@@ -289,7 +325,7 @@ func at(_ name: String) -> String { "\(name)@example.com" }
     @Test func aFileOfAnOlderDraftIsFoundByItsName() async throws {
         let model = ComposeModel(app: try await app { method, path in
             if path.hasSuffix("attachments") { return (200, #"{"attachments":[{"id":"f1","filename":"a.pdf","size":1},{"id":"f2","filename":"a.pdf","size":2}]}"#) }
-            return path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"Hi","attachments":[{"attachmentId":"x","filename":"a.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"y","filename":"b.pdf","mimeType":"application/pdf","size":2,"inline":false}]}"#)
+            return path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"Hi","attachments":[{"attachmentId":"x","filename":"a.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"y","filename":"b.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"z","filename":"a.pdf","mimeType":"application/pdf","size":9,"inline":false}]}"#)
                 : path.hasSuffix("/d1") || method == "DELETE" ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
         })
         await model.open(ComposeRequest(kind: .draft, message: try await message()))
@@ -297,10 +333,13 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         model.remove(model.attached[0])
         #expect(await model.send())
         #expect(removed == ["DELETE f2"])
-        // The server does not have this one by that name, so nobody can say that it is gone.
-        model.remove(model.attached[0])
-        #expect(await !model.send())
-        #expect(model.attached.map(\.name) == ["b.pdf"])
+        // The server has none by that name, or two of which neither fits. Nobody can say which one to take.
+        for name in ["b.pdf", "a.pdf"] {
+            model.remove(try #require(model.attached.first { $0.name == name }))
+            #expect(await !model.send())
+            #expect(Set(model.attached.map(\.name)) == ["a.pdf", "b.pdf"])
+        }
+        #expect(removed == ["DELETE f2"])
     }
 
     @Test func aFileThatCannotBeRemovedComesBackAndStopsTheSend() async throws {

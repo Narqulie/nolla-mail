@@ -248,7 +248,7 @@ public final class MailService: Sendable {
         var id = id
         if id == nil {
             let files: Files = try await server.get(path, account: account), named = files.attachments.filter { $0.filename == name }
-            id = (files.attachments.first { contentId != nil && $0.contentId == contentId } ?? named.first { $0.size == size } ?? named.first)?.id
+            id = (files.attachments.first { contentId != nil && $0.contentId == contentId } ?? named.first { $0.size == size } ?? (named.count == 1 ? named[0] : nil))?.id
         }
         guard let id else { throw MailError.server("It was not found in the draft.") }
         _ = try await server.data("DELETE", path + "/\(id.urlPath)", account: account)

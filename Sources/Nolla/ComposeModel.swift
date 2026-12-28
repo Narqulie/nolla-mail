@@ -77,7 +77,8 @@ final class ComposeModel {
     private(set) var sessionId = UUID().uuidString.lowercased()
     /// One job for the server until it has answered, however often the user presses Send.
     @ObservationIgnored private var laterRequest = UUID().uuidString.lowercased()
-    @ObservationIgnored private var laterTried = false
+    /// A try whose outcome nobody knows.
+    @ObservationIgnored private var laterUnclear = false
     /// The files of images in the text, by content id.
     @ObservationIgnored private var images: [String: Data] = [:]
     @ObservationIgnored private var keptImages: Set<String> = []
@@ -90,6 +91,8 @@ final class ComposeModel {
     @ObservationIgnored private var dirty = false
     /// Looks up where a reply goes.
     @ObservationIgnored private var replyAddress: Task<Void, Never>?
+    /// How long Send waits for it.
+    @ObservationIgnored var patience = Duration.seconds(10)
     /// The mail came to an address that may be the user's, and nobody could say.
     @ObservationIgnored private var mayBeWrongSender = false
     @ObservationIgnored private var standardSignature = ""
@@ -278,8 +281,9 @@ final class ComposeModel {
     /// wait for that. It stays with the sender when the server cannot be asked.
     private func findReplyAddress(of message: Message, _ service: MailService) {
         let sender = to, others = cc
+        func emails(_ list: String) -> Set<String> { Set(Address.list(list).map { Address($0).email.lowercased() }) }
         replyAddress = Task {
-            guard let target = try? await service.replyRecipient(of: message), target != sender, to.contains(sender) else { return }
+            guard let target = try? await service.replyRecipient(of: message), emails(target) != emails(sender), to.contains(sender) else { return }
             let untouched = !dirty
             to = to.replacingOccurrences(of: sender, with: target)
             if cc == others { cc = copies(of: message, besides: target) }
@@ -539,7 +543,12 @@ final class ComposeModel {
         sending = true
         defer { sending = false }
         let known = to
+        let limit = Task { [replyAddress, patience] in
+            try await Task.sleep(for: patience)
+            replyAddress?.cancel()
+        }
         await replyAddress?.value
+        limit.cancel()
         guard to == known else { return fail("The sender wants replies at \(to). Check the address, and send again.") }
         let all = Address.list(to) + Address.list(cc) + Address.list(bcc)
         guard !all.isEmpty else { return fail("Add a recipient first.") }
@@ -586,14 +595,15 @@ final class ComposeModel {
                 // The server sends the draft itself when the time comes, so it has to know which one.
                 message.providerDraftId = draftId
                 do { try await app.schedule(message, request: laterRequest, sendAt: sendAt, remindAt: remindAt, account: accountId, reopen: reopen) } catch {
-                    guard case MailError.server(let text) = error, laterTried else {
-                        laterTried = true
+                    guard case MailError.server(let text) = error else {
+                        laterUnclear = true
                         throw error
                     }
-                    (laterRequest, laterTried) = (UUID().uuidString.lowercased(), false)
+                    guard laterUnclear else { throw error }
+                    (laterRequest, laterUnclear) = (UUID().uuidString.lowercased(), false)
                     throw MailError.server("The first try may have worked. Look in Scheduled and in Sent before you send this again. (\(text))")
                 }
-                (laterRequest, laterTried) = (UUID().uuidString.lowercased(), false)
+                (laterRequest, laterUnclear) = (UUID().uuidString.lowercased(), false)
             } else {
                 // The engine drops this copy when the message has gone out.
                 write()
