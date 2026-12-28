@@ -72,6 +72,9 @@ final class ComposeModel {
     /// Outlives the session with the server, so text can still be kept after it ends.
     @ObservationIgnored private var database: MailDatabase?
     private(set) var sessionId = UUID().uuidString.lowercased()
+    /// One job for the server until it has answered, however often the user presses Send.
+    @ObservationIgnored private var laterRequest = UUID().uuidString.lowercased()
+    @ObservationIgnored private var laterTried = false
     /// The files of images in the text, by content id.
     @ObservationIgnored private var images: [String: Data] = [:]
     @ObservationIgnored private var keptImages: Set<String> = []
@@ -505,7 +508,15 @@ final class ComposeModel {
             if timed {
                 // The server sends the draft itself when the time comes, so it has to know which one.
                 message.providerDraftId = draftId
-                try await app.schedule(message, sendAt: sendAt, remindAt: remindAt, account: accountId, reopen: reopen)
+                do { try await app.schedule(message, request: laterRequest, sendAt: sendAt, remindAt: remindAt, account: accountId, reopen: reopen) } catch {
+                    guard case MailError.server(let text) = error, laterTried else {
+                        laterTried = true
+                        throw error
+                    }
+                    (laterRequest, laterTried) = (UUID().uuidString.lowercased(), false)
+                    throw MailError.server("The first try may have worked. Look in Scheduled and in Sent before you send this again. (\(text))")
+                }
+                (laterRequest, laterTried) = (UUID().uuidString.lowercased(), false)
             } else {
                 // The engine drops this copy when the message has gone out.
                 write()

@@ -249,9 +249,9 @@ final class AppModel {
     }
 
     /// Hands a saved draft to the server to send later or to follow up on. Undo takes it back while it can.
-    func schedule(_ mail: OutgoingMail, sendAt: Date?, remindAt: Date?, account: String, reopen: @escaping () -> Void) async throws {
+    func schedule(_ mail: OutgoingMail, request: String, sendAt: Date?, remindAt: Date?, account: String, reopen: @escaping () -> Void) async throws {
         guard let service else { throw MailError.signedOut }
-        let id = try await service.schedule(mail, sendAt: sendAt, remindAt: remindAt, account: account)
+        let id = try await service.schedule(mail, request: request, sendAt: sendAt, remindAt: remindAt, account: account)
         let format = Date.FormatStyle.dateTime.weekday().day().month().hour().minute()
         guard let sendAt else {
             // Sent at once, so there is nothing left to take back.

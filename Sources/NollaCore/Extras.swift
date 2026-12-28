@@ -91,7 +91,8 @@ extension MailService {
     // MARK: Scheduled mail
 
     /// Hands a saved draft to the server, to send at a time or to bring back when nobody answers. Returns its id.
-    public func schedule(_ mail: OutgoingMail, sendAt: Date?, remindAt: Date?, account: String) async throws -> String {
+    /// The server takes a repeated `request` for the same job.
+    public func schedule(_ mail: OutgoingMail, request: String = UUID().uuidString.lowercased(), sendAt: Date?, remindAt: Date?, account: String) async throws -> String {
         guard let draft = mail.providerDraftId else { throw MailError.server("Save the draft before you schedule it.") }
         struct Answer: Decodable { var id: String }
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -101,7 +102,7 @@ extension MailService {
         ]
         email["from"] = mail.from
         let answer: Answer = try await server.send("POST", "/api/user/scheduled-emails", account: account, body: Server.json([
-            "clientMutationId": UUID().uuidString.lowercased(), "threadId": mail.replyToThreadId ?? NSNull(), "messageIds": [String](),
+            "clientMutationId": request, "threadId": mail.replyToThreadId ?? NSNull(), "messageIds": [String](),
             "email": email, "draftMessageIds": mail.draftMessageIds,
             "sendAt": sendAt?.formatted(format) ?? NSNull(), "remindAt": remindAt?.formatted(format) ?? NSNull(),
         ]))

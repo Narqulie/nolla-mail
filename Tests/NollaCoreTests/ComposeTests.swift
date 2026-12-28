@@ -91,6 +91,27 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(mail["providerDraftId"].string == nil)
     }
 
+    /// The answer to the first try is lost. The server takes a second one with the same id for the same job.
+    @Test func sendingLaterTwiceIsOneJob() async throws {
+        nonisolated(unsafe) var tries = 0
+        let model = await written(try await app { [draftSaved] method, path in
+            guard path.hasSuffix("scheduled-emails") else { return draftSaved(method, path) }
+            tries += 1
+            return tries == 1 ? (URLError.Code.timedOut.rawValue, "") : tries == 2 ? (400, #"{"error":"Already used.","isKnownError":true}"#) : (200, #"{"id":"s1"}"#)
+        })
+        func ids() -> [String?] { StubServer.sent(host, to: "POST scheduled-emails").map { $0["clientMutationId"].string } }
+        model.sendAt = .now + 3600
+        #expect(await !model.send())
+        #expect(await !model.send())
+        #expect(ids().count == 2 && ids()[0] == ids()[1])
+        // The user has been told to look first. From here on it is a new job.
+        #expect(await model.send())
+        #expect(ids()[2] != ids()[1])
+        model.sendAt = .now + 7200
+        #expect(await model.send())
+        #expect(Set(ids()).count == 3)
+    }
+
     /// A draft that is opened again knows its files only by name.
     @Test func aFileOfAnOlderDraftIsFoundByItsName() async throws {
         let model = ComposeModel(app: try await app { method, path in
