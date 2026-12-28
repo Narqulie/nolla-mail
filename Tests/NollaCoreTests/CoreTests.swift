@@ -62,10 +62,9 @@ private extension Filter {
         try await apply(db, patch("d1", fields(roles: "\"draft\"")))
         let mail = OutgoingMail(from: nil, to: ["b@x.fi"], cc: [], bcc: [], subject: "S", html: "", quotedHtml: "",
                                 replyToMessageId: nil, replyToThreadId: nil, providerDraftId: nil, sessionId: "s", draftMessageIds: ["d1"])
-        try await db.enqueue(mail, account: "a")
+        let id = try await db.enqueue(mail, account: "a")
         #expect(try await threads(db, .mailbox(.drafts)).isEmpty)
-        let operation = try #require(try await db.nextOperation(account: "a"))
-        try await db.finish(operation, applied: [])
+        #expect(try await db.cancel(id) != nil)
         #expect(try await threads(db, .mailbox(.drafts)) == ["t1"])
     }
 
@@ -95,6 +94,25 @@ private extension Filter {
         #expect(try await threads(db, .typed("from:ada is:unread")) == ["news"])
         // Query syntax in a search is only text.
         #expect(try await threads(db, .typed("\"*) OR (")).isEmpty)
+    }
+
+    /// Signing out leaves nothing, whatever tables a later version adds.
+    @Test func erasingEmptiesEveryTable() async throws {
+        let db = try MailDatabase()
+        try await db.setAccounts([Account(id: "a", email: "a", provider: "google", disconnected: false)])
+        try await apply(db, patch("m1", fields(labels: "\"L\"")), bodies: [BodyObservation(key: MessageKey(accountId: "a", messageId: "m1"), text: "needle")])
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        try db.keep(KeptMessage(id: "k", accountId: "a", subject: "", content: Data()), images: ["i": Data([1])])
+        try await db.pool.write { try Stream(accountId: "a", streamId: "s", generation: "", kind: "", low: false).insert($0) }
+        func filled() async throws -> [String] {
+            try await db.pool.read { db in
+                try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'messageText_%' AND name NOT LIKE 'sqlite_%' AND name <> 'grdb_migrations'")
+                    .filter { try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \"\($0)\"")! > 0 }.sorted()
+            }
+        }
+        #expect(try await filled() == ["account", "body", "keptImage", "keptMessage", "message", "messageLabel", "messageText", "operation", "stream"])
+        try await db.eraseAll()
+        #expect(try await filled().isEmpty)
     }
 
     @Test func deletingAMessageRemovesItFromSearch() async throws {

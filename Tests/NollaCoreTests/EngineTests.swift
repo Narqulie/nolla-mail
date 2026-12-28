@@ -160,6 +160,43 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM keptMessage") } == 0)
     }
 
+    /// Every answer the server can give to a change: what stays in the queue, what the user hears, and what the list shows.
+    @Test(arguments: [
+        (#"{"status":"confirmed","targets":[{"key":{"accountId":"a","messageId":"m1"},"outcome":"applied"},{"key":{"accountId":"a","messageId":"m2"},"outcome":"applied"}]}"#, 0, 0, ["m1", "m2"]),
+        (#"{"status":"confirmed","targets":[{"key":{"accountId":"a","messageId":"m1"},"outcome":"applied"},{"key":{"accountId":"a","messageId":"m2"},"outcome":"not_found"}]}"#, 0, 1, ["m1"]),
+        (#"{"status":"accepted","retryAfterMs":2000}"#, 1, 0, ["m1", "m2"]),
+        (#"{"status":"not_dispatched","reason":"throttled","retryAfterMs":1000}"#, 1, 0, ["m1", "m2"]),
+        (#"{"status":"not_dispatched","reason":"blocked_auth"}"#, 1, 0, ["m1", "m2"]),
+        (#"{"status":"rejected","code":"not_found"}"#, 0, 1, []),
+        (#"{"status":"rejected","code":"cancelled"}"#, 0, 0, []),
+        (#"{"status":"uncertain"}"#, 1, 0, ["m1", "m2"]),
+    ])
+    func theAnswerToAChangeDecidesWhatHappens(answer: String, left: Int, failures: Int, archived: [String]) async throws {
+        let mail = ["m1", "m2"].map { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#($0)"},"reference":{"conversationId":"\#($0)"},"fields":{"roles":["inbox"]}}"# }
+        try await db.pool.write { [db] in _ = try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data("[\(mail.joined(separator: ","))]".utf8)), bodies: [], account: "a", in: $0) }
+        try await db.enqueue(.archive, messages: ["m1", "m2"], account: "a")
+        _ = try await engine { _, _ in (200, answer) }.step()
+        #expect(try await queued() == left && events.failures.count == failures)
+        #expect(try await db.pool.read { try String.fetchAll($0, sql: "SELECT id FROM message WHERE inbox = 0 ORDER BY id") } == archived)
+        guard left == 1, let waiting = try await db.nextOperation(account: "a") else { return }
+        #expect(waiting.nextAttemptAt > MailDatabase.nowMs)
+        // The server asks for a minute when Gmail is busy, and an accepted change is only followed, not sent again.
+        #expect(!answer.contains("throttled") || waiting.nextAttemptAt > MailDatabase.nowMs + 50_000)
+        #expect(waiting.accepted == answer.contains("accepted"))
+        try await passTime()
+        _ = try await engine { _, _ in (200, answer) }.step()
+        #expect(StubServer.requests(host).last?.hasPrefix(answer.contains("accepted") ? "POST" : "PUT") == true)
+    }
+
+    /// The server refuses a message for good. It is not tried again, and its text is still here.
+    @Test func aRejectedSendIsNotTriedAgain() async throws {
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data()))
+        try await db.enqueue(mail(), account: "a")
+        _ = try await engine { _, _ in (200, #"{"status":"rejected","code":"provider_error"}"#) }.step()
+        #expect(try await queued() == 0 && events.failures == ["The message could not be sent."])
+        #expect(try await unsent().map(\.maybeSent) == [false])
+    }
+
     @Test func undoOffline() async throws {
         let id = try await db.enqueue(mail(), account: "a")
         let offline = engine { _, _ in nil }
@@ -280,13 +317,14 @@ private final class Events: @unchecked Sendable {
 
     /// Seen on 28 December: the listing was refused while the cheap question for changes still worked.
     @Test(arguments: [false, true]) func aRefusedListingRestsTheWholeMailbox(wakes: Bool) async throws {
-        let made = try await requests(minutes: 30, wakes: wakes) { _, path in
+        let made = try await requests(minutes: 46, wakes: wakes) { _, path in
             path.hasSuffix("changes") ? (200, Self.noChanges) : (429, Self.throttled)
         }
         let listings = made.filter { $0.what == "enumeration" }.map(\.at)
-        // After 1, 2, 4, 8 and then 15 minutes.
-        #expect(listings.count == 5)
-        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [60.0, 120, 240, 480]) { #expect(gap >= least) }
+        // After 1, 2, 4, 8 and then 15 minutes, never longer.
+        #expect(listings.count == 7)
+        #expect(zip(listings.dropFirst(), listings).map(-).max()! <= Engine.longestRest + 60)
+        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [60.0, 120, 240, 480, 900, 900]) { #expect(gap >= least) }
         #expect(!made.contains { request in listings.contains { request.at > $0 && request.at < $0 + 60 } })
     }
 
@@ -319,6 +357,21 @@ private final class Events: @unchecked Sendable {
     @Test func throttledChangesRestLongerEachTime() async throws {
         let made = try await requests(minutes: 14, listing: false) { _, _ in (200, #"{"status":"paused","reason":"throttled","retryAfterMs":1000}"#) }
         #expect(made.filter { $0.what == "changes" }.map { ($0.at / 60).rounded() } == [0, 1, 3, 7])
+    }
+
+    /// Five good minutes after a rest, a refusal is a new one and not the next of a row.
+    @Test func aLaterRefusalStartsWithAShortRest() async throws {
+        nonisolated(unsafe) var pages = 0
+        let made = try await requests(minutes: 14) { _, path in
+            if path.hasSuffix("changes") { return (200, Self.noChanges) }
+            pages += 1
+            // The first and the sixteenth page are refused.
+            return [1, 16].contains(pages) ? (429, Self.throttled) : (200, #"{"changes":[],"requiredHydration":[],"nextPage":"p\#(pages)"}"#)
+        }
+        let listings = made.filter { $0.what == "enumeration" }.map(\.at)
+        try #require(listings.count > 16)
+        #expect(listings[15] > listings[1] + 300)
+        #expect((60..<120).contains(listings[16] - listings[15]))
     }
 
     /// One new start is normal after a long time away. A server that keeps asking for one is not.

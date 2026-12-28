@@ -26,12 +26,12 @@ import Testing
         }
     }
 
-    private struct State: Equatable { var id: String; var inbox, sent, trash, spam, read, starred, labelled: Bool }
+    private struct State: Equatable { var id: String; var inbox, sent, trash, spam, read, starred, labelled: Bool; var snoozedUntil: Int64? }
 
     private func state() async throws -> [State] {
         let messages = try await db.messages(in: ThreadID(accountId: "a", threadId: "t"))
         let labelled = try await db.state(of: messages, label: .label(id: "L", present: true)).1
-        return messages.map { State(id: $0.id, inbox: $0.inbox, sent: $0.sent, trash: $0.trash, spam: $0.spam, read: $0.read, starred: $0.starred, labelled: labelled.contains($0.pk)) }
+        return messages.map { State(id: $0.id, inbox: $0.inbox, sent: $0.sent, trash: $0.trash, spam: $0.spam, read: $0.read, starred: $0.starred, labelled: labelled.contains($0.pk), snoozedUntil: $0.snoozedUntil) }
     }
 
     private func all() async throws -> [Message] { try await db.messages(in: ThreadID(accountId: "a", threadId: "t")) }
@@ -41,8 +41,16 @@ import Testing
     func undoRestoresEachMessage(change: Change) async throws {
         let before = try await state()
         let undo = try #require(try await service.perform(change, on: try await all()))
-        #expect(try await state() != before || change == .snooze(untilMs: 9_999_999_999_999))
+        #expect(try await state() != before)
         for step in undo { try await service.perform(step.change, on: step.messages) }
+        #expect(try await state() == before)
+    }
+
+    /// Undo of what takes mail out of the trash and out of spam.
+    @Test(arguments: [(Change.trash, Change.restore), (.spam(true), .spam(false))]) func undoPutsMailBackIntoTheTrashAndSpam(into: Change, out: Change) async throws {
+        try await service.perform(into, on: try await all())
+        let before = try await state()
+        for step in try #require(try await service.perform(out, on: try await all())) { try await service.perform(step.change, on: step.messages) }
         #expect(try await state() == before)
     }
 
