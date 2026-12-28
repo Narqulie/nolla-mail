@@ -43,7 +43,7 @@ struct PhoneRoot: View {
                 model.assistant.isOpen = false
             }
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
-            model.observe()
+            model.start()
             takePendingThread()
         }
         .onChange(of: app.accounts) {

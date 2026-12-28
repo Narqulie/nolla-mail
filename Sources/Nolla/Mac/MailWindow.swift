@@ -54,7 +54,7 @@ struct MailWindow: View {
         .modifier(MailDialogs(model: model))
         .onAppear {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
-            model.observe()
+            model.start()
             model.takePendingThread()
         }
         .onDisappear { model.stop() }

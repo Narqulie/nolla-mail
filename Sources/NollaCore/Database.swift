@@ -324,7 +324,7 @@ public final class MailDatabase: Sendable {
         try await set("preferences", try Self.encode(preferences), account: account)
     }
 
-    func setIdentity(_ identity: Identity, account: String) async throws {
+    public func setIdentity(_ identity: Identity, account: String) async throws {
         try await set("identity", try Self.encode(identity), account: account)
     }
 

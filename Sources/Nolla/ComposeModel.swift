@@ -215,13 +215,17 @@ final class ComposeModel {
         guard let service = app.service else { return }
         let account = accountId
         var identity = (try? await service.database.identity(account: account)) ?? nil
-        if identity == nil { identity = try? await service.refreshIdentity(account: account) }
+        if identity == nil {
+            let asked = await service.askIdentity(account: account)
+            identity = asked.known
+            if asked.problem == nil { try? await service.database.setIdentity(asked.known, account: account) }
+        }
         guard account == accountId else { return }
         aliases = identity?.addresses ?? []
         (standardSignature, signatures) = (identity?.signature ?? "", identity?.signatures ?? [])
         let addressed = Set(recipients.map { Address($0).email.lowercased() }).subtracting([""])
         alias = aliases.first { addressed.contains($0.email.lowercased()) } ?? aliases.first(where: \.isDefault)
-        mayBeWrongSender = identity == nil && !addressed.isEmpty && !addressed.contains(sender.email.lowercased())
+        mayBeWrongSender = aliases.isEmpty && !addressed.isEmpty && !addressed.contains(sender.email.lowercased())
         if request.kind != .draft { useSignature() }
     }
 

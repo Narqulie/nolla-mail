@@ -133,7 +133,8 @@ final class AppModel {
                             return
                         } catch { self?.startProblem = error.localizedDescription }
                         try? await Task.sleep(for: .seconds(pause))
-                        pause = min(900, pause * 2)
+                        // Without an account nothing works yet, and the user is waiting for the server to come back.
+                        if self?.accounts.isEmpty == false { pause = min(900, pause * 2) }
                     }
                 },
             ]
@@ -231,11 +232,12 @@ final class AppModel {
     }
 
     /// Tabs and labels can change in the web app.
+    /// Asked for at most every five minutes, and one minute after a failure. These requests are outside the engines' share.
     @ObservationIgnored private var settingsRead = Date.distantPast
     func refreshSettings() {
         guard let service, settingsRead < .now - 300 else { return }
         settingsRead = .now
-        Task { do { try await service.refreshSettings() } catch { settingsRead = .distantPast } }
+        Task { do { try await service.refreshSettings() } catch { settingsRead = .now - 240 } }
     }
 
     func send(_ mail: OutgoingMail, account: String, reopen: @escaping () -> Void) async throws {

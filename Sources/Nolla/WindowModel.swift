@@ -74,7 +74,15 @@ final class WindowModel {
     var paletteOpen = false { didSet { if !paletteOpen, oldValue { focusList() } } }
     var searchOptionsOpen = false { didSet { if searchOptionsOpen { paletteOpen = false } } }
     var editingTab: TabDraft?
-    @ObservationIgnored private(set) lazy var assistant = AssistantModel(window: self)
+    /// It holds its window, since an answer can outlast it. So a closed window lets go of its assistant.
+    var assistant: AssistantModel {
+        if let made { return made }
+        let new = AssistantModel(window: self)
+        if !stopped { made = new }
+        return new
+    }
+    @ObservationIgnored private var made: AssistantModel?
+    @ObservationIgnored private var stopped = false
     /// Translated conversations. They show the translation until it is removed.
     private(set) var translations: [ThreadID: Translation] = [:]
     var sender: SenderPrompt?
@@ -297,6 +305,7 @@ final class WindowModel {
 
     /// Follows the database for the current list and the unread numbers.
     func observe() {
+        guard !stopped else { return }
         guard let database = app.service?.database else { return }
         // The account of the last time can have left the server since.
         if accountId != nil, accounts.isEmpty, !app.accounts.isEmpty { return show(account: nil) }
@@ -337,7 +346,16 @@ final class WindowModel {
     }
 
     /// The window is closed. Left alone, its tasks would go on following the database.
-    func stop() { for task in [listTask, countTask, searchTask, readTask] { task?.cancel() } }
+    func stop() {
+        (stopped, made) = (true, nil)
+        for task in [listTask, countTask, searchTask, readTask] { task?.cancel() }
+    }
+
+    /// The window is on screen, for the first time or again.
+    func start() {
+        stopped = false
+        observe()
+    }
 
     func loadMore() {
         // Bundles can fold a long list into few rows, which would otherwise load it to its end.

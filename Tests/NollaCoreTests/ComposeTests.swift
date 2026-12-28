@@ -221,6 +221,15 @@ private final class DraftServer: @unchecked Sendable {
         }
     }
 
+    /// Gmail refuses one of two requests. The signature that came is used all the same, and the next message asks again.
+    @Test func aSignatureDoesNotDependOnTheAddresses() async throws {
+        let model = await written(try await app { _, path in
+            path.hasSuffix("signature") ? (200, #"{"signatureHtml":"<p>Ada</p>"}"#) : (429, "{}")
+        })
+        #expect(model.signature == "<p>Ada</p>")
+        #expect(try await db.identity(account: "a") == nil)
+    }
+
     @Test func aReplyThatMayLeaveFromTheWrongAddressAsksFirst() async throws {
         let app = try await app { _, _ in nil }, model = ComposeModel(app: app)
         await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), to: at("alias"), draft: false)))

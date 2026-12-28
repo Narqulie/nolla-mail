@@ -137,13 +137,22 @@ extension MailService {
     /// Asks the server who the user can write as, and keeps the answer.
     @discardableResult
     public func refreshIdentity(account: String) async throws -> Identity {
+        let (identity, problem) = await askIdentity(account: account)
+        if let problem { throw problem }
+        try await database.setIdentity(identity, account: account)
+        return identity
+    }
+
+    /// The addresses and the signatures come apart. Without one of them the other is still of use, but is not kept.
+    public func askIdentity(account: String) async -> (known: Identity, problem: (any Error)?) {
         struct Signed: Decodable { var signatureHtml: String?; var signatures: [Signature]? }
         struct Addresses: Decodable { var addresses: [SendAs] }
         async let signed: Signed = server.get("/api/user/signature", account: account)
-        async let known: Addresses = server.get("/api/user/send-as", account: account)
-        let identity = try await Identity(addresses: known.addresses, signature: signed.signatureHtml ?? "", signatures: signed.signatures ?? [])
-        try await database.setIdentity(identity, account: account)
-        return identity
+        async let addressed: Addresses = server.get("/api/user/send-as", account: account)
+        var known = Identity(addresses: [], signature: "", signatures: []), problem: (any Error)?
+        do { let answer = try await signed; (known.signature, known.signatures) = (answer.signatureHtml ?? "", answer.signatures ?? []) } catch { problem = error }
+        do { known.addresses = try await addressed.addresses } catch { problem = error }
+        return (known, problem)
     }
 
     // MARK: Tabs, labels, folders

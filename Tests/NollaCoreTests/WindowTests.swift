@@ -106,14 +106,31 @@ import Testing
         #expect(Preview.safeName("../kesä 1:2.pdf") == "-kesä 1-2.pdf")
     }
 
+    @Test func aClosedWindowIsForgotten() async throws {
+        try await add("1", thread: "t1")
+        weak var closed: WindowModel?
+        do {
+            let window = try await window(select: "t1")
+            window.assistant.draft = "Hello"
+            #expect(window.assistant.draft == "Hello")
+            closed = window
+            window.stop()
+        }
+        for _ in 0..<50 where closed != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(closed == nil)
+    }
+
     @Test func aClosedWindowStopsFollowingTheMail() async throws {
         try await add("1", thread: "t1")
         let window = try await window(select: "t1")
         window.stop()
         try await add("2", thread: "t2")
         try await Task.sleep(for: .milliseconds(200))
-        #expect(window.threads.count == 1)
+        // An answer of the assistant can still point the window somewhere.
         window.observe()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(window.threads.count == 1)
+        window.start()
         for _ in 0..<50 where window.threads.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(window.threads.count == 2)
     }
