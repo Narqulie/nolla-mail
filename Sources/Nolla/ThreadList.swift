@@ -185,9 +185,41 @@ struct TabStrip: View {
     let model: WindowModel
     @Namespace private var glass
     @State private var deleting: String?
+    /// How many points of the strip are out of sight on either side.
+    @State private var hidden = Hidden()
+    @State private var overflows = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    /// Without the button, for comparison.
+    @AppStorage("tabsFadeOnly") private var fadeOnly = false
+    #else
+    private let fadeOnly = false
+    #endif
+
+    private struct Hidden: Equatable { var before = 0.0, after = 0.0 }
 
     var body: some View {
+        HStack(spacing: 0) {
+            strip(showsNew: fadeOnly || !overflows)
+            if overflows, !fadeOnly { more }
+        }
+    }
+
+    /// Every tab by name, for a strip that does not show them all.
+    private var more: some View {
+        Menu("All Tabs", systemImage: "chevron.down") {
+            ForEach(model.tabs, id: \.self) { name in
+                let count = model.unread[name] ?? 0
+                Toggle(count > 0 ? "\(name) (\(count))" : name, isOn: Binding { name == model.openTab } set: { _ in model.show(tab: name) })
+            }
+            Divider()
+            Button("New Tab…", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
+        }
+        .labelStyle(.iconOnly).menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).foregroundStyle(.secondary)
+        .frame(width: 40, height: 44).contentShape(.rect).help("All Tabs")
+    }
+
+    private func strip(showsNew: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
@@ -210,13 +242,28 @@ struct TabStrip: View {
                         .accessibilityAddTraits(open ? .isSelected : [])
                         .contextMenu { menu(name) }
                     }
-                    Button("New Tab", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect).help("New Tab")
+                    if showsNew { Button("New Tab", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect).help("New Tab") }
                 }
                 .padding(.horizontal, 10)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.openTab)
             }
             .scrollIndicators(.never)
+            .onScrollGeometryChange(for: Hidden.self) { place in
+                Hidden(before: max(0, place.contentOffset.x), after: max(0, place.contentSize.width - place.containerSize.width - place.contentOffset.x))
+            } action: { _, new in
+                hidden = new
+                // The button and the plus differ by four points in width. Without them the strip could change back and forth.
+                overflows = new.before + new.after + (overflows && !fadeOnly ? 4 : 0) > 1
+            }
+            // Fades where there is more, so that no name is cut in the middle.
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(hidden.before > 1 ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 36)
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(hidden.after > 1 ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 36)
+                }
+            }
             .confirmationDialog("Delete the tab \(deleting ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { name in
                 Button("Delete", role: .destructive) { model.deleteTab(name) }
             } message: { _ in Text("The mail in it stays where it is. The tab also goes away in Inbox Zero.") }
