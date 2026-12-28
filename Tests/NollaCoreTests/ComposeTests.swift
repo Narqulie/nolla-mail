@@ -512,6 +512,28 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["keep.pdf"])
     }
 
+    /// Undo brings the picture back into the text while the server is taking it out of the draft.
+    @Test func aPictureThatIsGoneIsNotSentAsAnEmptyFrame() async throws {
+        let server = DraftServer(), hold = DispatchSemaphore(value: 0)
+        let model = await written(try await app { method, path in
+            if method == "DELETE" { hold.wait() }
+            return server.answer(method, path)
+        })
+        let picture = try picture("a.png", in: model)
+        model.attach(Data([1]), name: "keep.pdf", type: "application/pdf")
+        model.text = picture
+        try await arrived(model)
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        let first = Task { await model.send() }
+        for _ in 0..<100 where removed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        model.text = picture
+        model.close(saving: true)
+        hold.signal()
+        _ = await first.value
+        #expect(server.files == ["keep.pdf"] && model.files.map(\.name) == ["keep.pdf"])
+        #expect(await !model.send())
+    }
+
     /// The server took a file, and nobody heard. The user was told that it is not attached, so it must not go along.
     @Test func aFileThatArrivedUnheardDoesNotGoAlong() async throws {
         let server = DraftServer(), model = await written(try await app(server.answer))

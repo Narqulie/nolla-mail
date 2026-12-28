@@ -586,6 +586,8 @@ final class ComposeModel {
             do {
                 try await service.removeFile(id: fileIds[file.id], name: file.name, size: file.size, contentId: file.contentId, draft: draftId, account: accountId)
                 settle()
+                // Undo may have brought it back into the text meanwhile. Send then says that it is missing.
+                files.removeAll { $0.id == file.id }
             } catch MailError.draftGone { settle() } catch {
                 // It is shown again, so the user can decide. A picture has nothing to show, and a closed window nobody to look at it.
                 if file.contentId == nil, !closed {
