@@ -17,7 +17,7 @@ struct LocalStackTests {
         try #require(base.host == "localhost")
     }
 
-    @Test(.timeLimit(.minutes(5))) func signInSyncChangeAndSend() async throws {
+    @Test(.timeLimit(.minutes(10))) func signInSyncChangeAndSend() async throws {
         let cookie = try await signIn()
         if let file = ProcessInfo.processInfo.environment["NOLLA_TEST_COOKIE_FILE"] {
             try cookie.write(toFile: file, atomically: true, encoding: .utf8)
@@ -32,7 +32,8 @@ struct LocalStackTests {
         let db = service.database
         let account = try #require(try await db.pool.read { try String.fetchOne($0, sql: "SELECT id FROM account") })
 
-        try await eventually("the first listing ends") {
+        // At 20 messages a minute, and every run leaves some more in the mailbox.
+        try await eventually("the first listing ends", seconds: 400) {
             try await db.pool.read { try Bool.fetchOne($0, sql: "SELECT scanned FROM stream") } == true
         }
         let inbox = try await threads(db, account, .mailbox(.inbox))
