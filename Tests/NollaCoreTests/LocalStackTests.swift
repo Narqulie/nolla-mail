@@ -136,6 +136,21 @@ struct LocalStackTests {
             }
         } else { Issue.record("No answered conversation in the inbox") }
 
+        // Mail in the trash from before the listing: what the server has stays, as it is there, and the rest goes.
+        let present = try #require(try await threads(db, account, .mailbox(.inbox)).first?.messages.first)
+        try await db.pool.write { [id = present.id] in
+            try $0.execute(sql: """
+                UPDATE message SET trash = 1, syncedAt = 0 WHERE accountId = :a AND id = :id;
+                INSERT INTO message SELECT NULL, accountId, '0123456789abcdef', '0123456789abcdef', receivedAt, subject, preview, sender, recipients, cc, bcc, read, starred,
+                    inbox, sent, draft, trash, spam, hasAttachments, snoozedUntil, inboxSection, folderId, hidden, confirmed, syncedAt FROM message WHERE accountId = :a AND id = :id;
+                """, arguments: ["a": account, "id": id])
+        }
+        await service.checkForMail()
+        try await eventually("the trash is checked") {
+            try await db.pool.read { try !Bool.fetchOne($0, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE id = '0123456789abcdef' OR (trash = 1 AND syncedAt = 0))")! }
+        }
+        #expect(try await db.messages(in: ThreadID(accountId: account, threadId: present.threadId)).contains { $0.id == present.id && !$0.trash })
+
         // An undone send never leaves.
         let undone = "Undone \(UUID().uuidString.prefix(8))"
         mail.subject = undone
