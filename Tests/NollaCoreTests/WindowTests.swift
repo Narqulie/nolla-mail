@@ -145,6 +145,17 @@ import Testing
         #expect(window.accountId == nil && window.threads.count == 1)
     }
 
+    /// The session ends on the server too, and no mail stays here. When the server ended it, the mail waits for the next sign-in.
+    @Test(arguments: [true, false]) func signingOut(erases: Bool) async throws {
+        try #require(app.serverURL == nil)
+        try await add("1", thread: "t1")
+        await app.signOut(erase: erases)
+        for _ in 0..<50 where erases && !StubServer.requests(host).contains("POST sign-out") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(StubServer.requests(host).contains("POST sign-out") == erases)
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message") } == (erases ? 0 : 1))
+        #expect(app.service == nil && app.accounts.isEmpty)
+    }
+
     /// Gmail's listing leaves the trash out, so nothing else would ever bring this message here.
     @Test func openingTheTrashAsksTheServerForItsMail() async throws {
         try await app.service?.startOffline()

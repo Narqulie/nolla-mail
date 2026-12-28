@@ -721,6 +721,24 @@ private final class DraftServer: @unchecked Sendable {
         #expect(await !model.send())
     }
 
+    /// A picture that Nolla put into the first message is in the quote of the forwarded one, not in its text.
+    @Test func aPictureInTheQuoteStaysWhenTheMessageIsOpenedAgain() async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            if path.hasSuffix("attachment-content") { return (200, "x") }
+            return path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"html":"<img src=\"cid:p@nolla\">","attachments":[{"attachmentId":"1","filename":"p.png","mimeType":"image/png","size":1,"inline":true,"contentId":"p@nolla"}]}]}"#)
+                : server.answer(method, path)
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        model.to = at("friend")
+        try await arrived(model)
+        model.keep()
+        let again = ComposeModel(app: app)
+        await again.open(ComposeRequest(kept: try #require(try await unsent().first)))
+        #expect(await again.send())
+        #expect(server.files == ["p.png"])
+    }
+
     /// One file is too large, the other does not arrive.
     @Test(arguments: [20_000_000, 10]) func aForwardThatLacksAFileIsNotSentUnseen(size: Int) async throws {
         let app = try await app { method, path in

@@ -412,6 +412,7 @@ private final class Events: @unchecked Sendable {
         let page = [patch("listed", daysOld: 1), patch("oldest", daysOld: 400)].joined(separator: ",")
         let engine = engine { _, path in
             if path.hasSuffix("scopes") { return (200, #"{"scopes":[],"nextPage":null}"#) }
+            if path.hasSuffix("hydration") { return (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#) }
             if path.hasSuffix("bootstrap") { return (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":{"streamId":"s","generation":"nolla","checkpoint":"c"}}"#) }
             return path.hasSuffix("changes") ? (200, Self.noChanges) : (200, #"{"changes":[\#(page)],"requiredHydration":[],"nextPage":\#(reachesTheEnd ? "null" : "\"p2\"")}"#)
         }
@@ -419,6 +420,31 @@ private final class Events: @unchecked Sendable {
         #expect(StubServer.requests(host).filter { $0 == "POST enumeration" }.count == 1)
         let left = try await db.pool.read { try String.fetchSet($0, sql: "SELECT id FROM message") }
         #expect(left == Set(["listed", "oldest", "spam", "trash"] + (reachesTheEnd ? [] : ["ancient"])))
+    }
+
+    /// Gmail's listing leaves out the trash and spam, so mail deleted there for good is asked for by id, once.
+    @Test func mailDeletedForGoodLeavesTheTrash() async throws {
+        @Sendable func patch(_ id: String, _ role: String) -> String {
+            #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(MailDatabase.nowMs),"roles":["\#(role)"]}}"#
+        }
+        let known = (1...6).map { patch("gone\($0)", $0 % 2 == 0 ? "trash" : "spam") } + [patch("kept", "trash"), patch("odd", "spam"), patch("mail", "inbox")]
+        try await db.pool.write { [db] in
+            try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data("[\(known.joined(separator: ","))]".utf8)), bodies: [], account: "a", in: $0)
+            try $0.execute(sql: "UPDATE message SET syncedAt = 1; UPDATE stream SET kind = 'account', scanned = 1, scanStarted = 1000")
+        }
+        let engine = engine { _, path in
+            if path.hasSuffix("scopes") { return (200, #"{"scopes":[],"nextPage":null}"#) }
+            guard path.hasSuffix("hydration") else { return (200, Self.noChanges) }
+            let asked = StubServer.body["keys"].array.compactMap { $0["messageId"].string }
+            let gone = asked.filter { $0.hasPrefix("gone") }.map { #"{"key":{"accountId":"a","messageId":"\#($0)"},"reason":"not_found"}"# }
+            // The server passes over a message it cannot read, without a word.
+            return (200, #"{"changes":[\#(asked.contains("kept") ? patch("kept", "trash") : "")],"bodies":[],"unresolved":[\#(gone.joined(separator: ","))]}"#)
+        }
+        for _ in 0..<12 { _ = try await engine.step() }
+        #expect(try await db.pool.read { try String.fetchSet($0, sql: "SELECT id FROM message") } == ["kept", "odd", "mail"])
+        let asked = StubServer.sent(host, to: "POST hydration").flatMap { $0["keys"].array.compactMap { $0["messageId"].string } }
+        #expect(asked.count == 8 && Set(asked).count == 8 && !asked.contains("mail"))
+        #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
     }
 
     @Test func aLongListingStaysWithinItsShare() async throws {

@@ -100,7 +100,7 @@ extension MailService {
 
     /// Hands a saved draft to the server, to send at a time or to bring back when nobody answers. Returns its id.
     /// The server takes a repeated `request` for the same job.
-    public func schedule(_ mail: OutgoingMail, request: String = UUID().uuidString.lowercased(), sendAt: Date?, remindAt: Date?, account: String) async throws -> String {
+    public func schedule(_ mail: OutgoingMail, request: String, sendAt: Date?, remindAt: Date?, account: String) async throws -> String {
         guard let draft = mail.providerDraftId else { throw MailError.server("Save the draft before you schedule it.") }
         struct Answer: Decodable { var id: String }
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)

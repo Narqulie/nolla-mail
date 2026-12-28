@@ -182,11 +182,11 @@ struct LocalStackTests {
         mail.draftMessageIds = [draft.messageId].compactMap { $0 }
 
         // Scheduled, listed, cancelled; then sent at once with a reminder.
-        let id = try await service.schedule(mail, sendAt: .now + 3600, remindAt: nil, account: account)
+        let id = try await service.schedule(mail, request: UUID().uuidString.lowercased(), sendAt: .now + 3600, remindAt: nil, account: account)
         #expect(try await service.scheduledMail(account: account).contains { $0.id == id && $0.subject == mail.subject && $0.date != nil })
         try await service.cancelScheduled(id, account: account)
         #expect(try await !service.scheduledMail(account: account).contains { $0.id == id })
-        _ = try await service.schedule(mail, sendAt: nil, remindAt: .now + 86_400, account: account)
+        _ = try await service.schedule(mail, request: UUID().uuidString.lowercased(), sendAt: nil, remindAt: .now + 86_400, account: account)
         await service.checkForMail()
         try await eventually("the timed message is in Sent") { try await threads(db, account, .all([.mailbox(.sent), .subject(mail.subject)])).count == 1 }
         let sent = try #require(try await threads(db, account, .subject(mail.subject)).first?.messages.first { $0.sent })

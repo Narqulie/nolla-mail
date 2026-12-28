@@ -14,7 +14,7 @@
 - Every send carries a delivery time ten seconds ahead. The server holds it, recognises repeats by its id, and delivers it even if the Mac goes to sleep.
 - `SearchQuery` runs Gmail's search syntax on the local store. For Gmail the same text also goes to `/api/threads`, because the mail API cannot search by person, date, size or label. An operator only the server knows shows no local guesses.
 - `ListRow.fold` makes bundles from the observed list. Codes, starred mail and tabs that are not bundled stay visible.
-- Spam and trash are not in Gmail's listing. Opening one of them asks for its 14 newest conversations, at the cost of a search, and at most once in five minutes.
+- Spam and trash are not in Gmail's listing. Opening one of them asks for its 14 newest conversations, at the cost of a search, and at most once in five minutes. A listing cannot say which of that mail is gone either, so after each full listing the engine asks once, by id, about the spam and trash the listing did not cover.
 - The app opens with the accounts it knows. Accounts, tabs, labels, addresses and signatures are then read, and tried again after 30 seconds and more until all of it worked. These few requests are outside the engine's share.
 - A migration runs before the first window, so keep it short: iOS ends an app that takes long to start. Work through mail afterwards, as `indexAgain` does.
 - `Extras.swift` has the calls outside the mail API, and what goes with them: calendar replies, login codes and the warnings before a send. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.

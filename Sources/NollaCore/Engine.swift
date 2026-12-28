@@ -181,6 +181,7 @@ public actor Engine {
             return 0
         }
         if try await fillMissingBodies() { return 0 }
+        if try await checkHiddenMail() { return 0 }
         var next = streams.compactMap { nextCheck[$0.streamId]?.timeIntervalSince(now()) }.min() ?? Self.checkSeconds
         if let operation { next = min(next, Double(operation.nextAttemptAt - MailDatabase.nowMs) / 1000) }
         return max(0.1, next)
@@ -348,6 +349,33 @@ public actor Engine {
         return true
     }
 
+    /// A listing says nothing of spam and the trash, so mail there that was deleted for good before it is asked for by id,
+    /// once for each listing. A search cannot tell: the server leaves out senders it ignores. Returns false when nothing is left to ask.
+    private func checkHiddenMail() async throws -> Bool {
+        let id = account, database = database
+        let ids = try await database.pool.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT m.id FROM message m JOIN stream s ON s.accountId = m.accountId AND s.kind = 'account'
+                WHERE m.accountId = ? AND (m.spam = 1 OR m.trash = 1) AND m.syncedAt < s.scanStarted ORDER BY m.receivedAt DESC LIMIT ?
+                """, arguments: [id, Self.pageSize / 2])
+        }
+        guard !ids.isEmpty else { return false }
+        // The server asks Gmail twice for a message that is not there.
+        let result: HydrationResult = try await mail("hydration", units: ids.count * 2 * Self.unitsPerMessage, [
+            "session": session, "purpose": "metadata", "keys": ids.map { ["accountId": id, "messageId": $0] },
+        ])
+        let gone = Set(result.unresolved.map(\.key.messageId))
+        try await database.pool.write { db in
+            try database.apply(result.changes, bodies: [], account: id, in: db)
+            for key in ids {
+                if gone.contains(key) { try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND id = ?", arguments: [id, key]) } else {
+                    try db.execute(sql: "UPDATE message SET syncedAt = ? WHERE accountId = ? AND id = ?", arguments: [MailDatabase.nowMs, id, key])
+                }
+            }
+        }
+        return true
+    }
+
     /// Fetches bodies for the reader or the backlog, and returns the ids of messages the server does not have.
     /// Only bodies are kept: the metadata that comes along may be older than what a parallel step has already saved.
     @discardableResult
@@ -380,8 +408,7 @@ public actor Engine {
         } while page != nil
     }
 
-    /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this Mac.
-    /// Ids the server found. `full` means it gave as many as were asked for, so there can be more.
+    /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this device. `full` means it gave as many as were asked for, so there can be more.
     func search(_ query: SearchQuery, gmail: Bool) async throws -> (ids: [String], full: Bool) {
         // What is on this device is found without the server.
         func checkRested() throws { if restUntil > now() { throw MailError.paused(seconds: restUntil.timeIntervalSince(now())) } }

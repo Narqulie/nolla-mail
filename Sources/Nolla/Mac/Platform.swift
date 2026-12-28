@@ -24,7 +24,8 @@ enum Platform {
     static func open(_ url: URL) { NSWorkspace.shared.open(url) }
     /// Says that there is nothing to do.
     static func refuse() { NSSound.beep() }
-    static func setBadge(_ count: Int) { NSApp.dockTile.badgeLabel = count == 0 ? nil : "\(count)" }
+    /// Tests have no app.
+    static func setBadge(_ count: Int) { NSApp?.dockTile.badgeLabel = count == 0 ? nil : "\(count)" }
 
     /// Shows a mail window, where the conversation of a notification opens.
     static func bringForward() {
