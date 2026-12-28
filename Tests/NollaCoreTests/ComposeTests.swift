@@ -178,6 +178,18 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(model.senders.map(\.accountId) == ["a"])
     }
 
+    /// The editor knows only simple styles, so a signature must not pass through it.
+    @Test(arguments: ["", #"<br><div class=\"gmail_quote\">Older</div>"#]) func aReopenedDraftKeepsItsSignature(quote: String) async throws {
+        let signed = #"<table><tr><td><img src=\"https://x/logo.png\">Ada</td></tr></table>"#
+        let model = ComposeModel(app: try await app { method, path in
+            path.hasSuffix("signature") ? (200, #"{"signatureHtml":"\#(signed)"}"#) : path.hasSuffix("send-as") ? (200, #"{"addresses":[]}"#)
+                : path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"<div>Hello</div><br>\#(signed)\#(quote)","attachments":[]}"#) : (404, "{}")
+        })
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        #expect(model.text.string == "Hello" && model.signature == signed.replacingOccurrences(of: "\\", with: ""))
+        #expect(model.quote.isEmpty == quote.isEmpty)
+    }
+
     /// The draft was saved while there was a connection. The message carries all of itself, so it can wait in the queue.
     @Test func aSavedMessageIsQueuedWithoutAConnection() async throws {
         nonisolated(unsafe) var away = false

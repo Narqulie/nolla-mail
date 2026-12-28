@@ -205,16 +205,23 @@ final class ComposeModel {
             guard let id = file.contentId, parts.written.contains("cid:\(id)") else { continue }
             images[id] = try await service.attachment(file, of: message)
         }
+        await loadIdentity(preferring: [draft.from])
+        // A signature stands apart from the text, since the editor keeps only simple styles. A line break follows it before a quote.
+        let known = ([standardSignature] + signatures.map(\.signatureHtml) + aliases.compactMap(\.signature)).filter { !$0.isEmpty }
+        var written = parts.written
+        if let found = known.first(where: { written.hasSuffix("<br>\($0)") || written.hasSuffix("<br>\($0)<br>") }), let start = written.range(of: "<br>\(found)", options: .backwards) {
+            signature = found
+            written.removeSubrange(start.lowerBound...)
+        }
         // Everything has arrived. A draft that is half open would be saved that way.
         draftId = draft.draftId
         draftMessageIds = [message.id]
         self.images = images
         (to, cc, bcc, subject) = (draft.to, draft.cc, draft.bcc, draft.subject)
         showCopies = !cc.isEmpty || !bcc.isEmpty
-        text = RichText.read(parts.written, images: images)
+        text = RichText.read(written, images: images)
         quote = parts.quote
         files = draft.attachments.map { File(name: $0.filename, size: $0.size, contentId: $0.inline ? $0.contentId ?? $0.attachmentId : nil) }
-        await loadIdentity(preferring: [draft.from])
     }
 
     private func quote(_ message: Message, _ service: MailService) async throws {
