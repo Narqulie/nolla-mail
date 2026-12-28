@@ -66,7 +66,7 @@ public final class Server: Sendable {
     func mail<T: Decodable>(_ path: String, method: String = "POST", account: String, _ body: [String: Any]) async throws -> T {
         var body = body
         body["protocolVersion"] = mailProtocolVersion
-        body["requestId"] = body["requestId"] ?? UUID().uuidString
+        body["requestId"] = UUID().uuidString
         return try await send(method, "/api/mail/v1/accounts/\(account)/\(path)", account: account, body: Self.json(body))
     }
 

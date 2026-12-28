@@ -15,6 +15,13 @@ import Testing
         #expect(ThemeStore(defaults).theme == Theme(milkiness: 1))
     }
 
+    @Test func theSettingsOfTheSystemComeFirst() {
+        let own = Theme(scheme: .synthwave, milkiness: 0.1)
+        #expect(own.shown(opaque: false, highContrast: false) == own)
+        #expect(own.shown(opaque: true, highContrast: false) == Theme(scheme: .synthwave))
+        #expect(own.shown(opaque: false, highContrast: true) == Theme())
+    }
+
     /// Untouched, a surface is the plain system material.
     @Test func theStandardLookAddsNothing() { #expect(Theme().frost == 1 && Theme().milk == 0) }
 }

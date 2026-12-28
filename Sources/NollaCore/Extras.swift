@@ -230,11 +230,6 @@ extension MailService {
         _ = try await server.data("POST", "/api/messages/send", account: message.accountId, body: Server.json(mail))
     }
 
-    /// The message as it was received, for saving.
-    public func source(of message: Message) async throws -> Data {
-        try await server.data("GET", "/api/messages/source", account: message.accountId, query: ["messageId": message.id])
-    }
-
     /// A header the sync API leaves out, from the full conversation.
     public func header(_ name: String, of message: Message) async throws -> String? {
         struct Response: Decodable {

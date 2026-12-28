@@ -176,7 +176,7 @@ struct MembershipResult: Decodable {
     var page: Page?
 }
 
-struct SearchResult: Decodable { var matches: [MessageKey]; var nextPage: String? }
+struct SearchResult: Decodable { var matches: [MessageKey] }
 
 struct OperationResult: Decodable {
     struct Target: Decodable { var key: MessageKey; var outcome: String }
@@ -194,25 +194,20 @@ struct OperationResult: Decodable {
 public struct Account: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var email: String
-    public var name: String?
-    public var image: String?
     public var provider: String
     public var disconnected: Bool
-    public var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? email }
 }
 
 struct AccountsResponse: Decodable {
     struct Item: Decodable {
         struct Login: Decodable { var provider: String; var disconnectedAt: String? }
         var id, email: String
-        var name, image: String?
         var account: Login
     }
     var emailAccounts: [Item]
     var accounts: [Account] {
         emailAccounts.map {
-            Account(id: $0.id, email: $0.email, name: $0.name, image: $0.image,
-                    provider: $0.account.provider, disconnected: $0.account.disconnectedAt != nil)
+            Account(id: $0.id, email: $0.email, provider: $0.account.provider, disconnected: $0.account.disconnectedAt != nil)
         }
     }
 }

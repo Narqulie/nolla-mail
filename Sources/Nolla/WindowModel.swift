@@ -437,6 +437,9 @@ final class WindowModel {
 
     // MARK: Actions
 
+    /// The first button: out of the inbox, or back into it from a place where mail has left it.
+    var leaveOrReturn: MailAction { [.mailbox(.trash), .mailbox(.spam), .mailbox(.archive), .mailbox(.snoozed)].contains(place) ? .moveToInbox : .archive }
+
     func run(_ action: MailAction) {
         let threads = selectedThreads
         let messages = threads.flatMap(\.messages)

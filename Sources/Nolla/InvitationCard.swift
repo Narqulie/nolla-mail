@@ -25,8 +25,7 @@ struct InvitationCard: View {
                     }
                     HStack {
                         ForEach([(Invitation.Response.accepted, "Yes"), (.tentative, "Maybe"), (.declined, "No")], id: \.0) { response, title in
-                            Button(title, systemImage: answer == response.rawValue ? "checkmark" : "") { send(response, invitation) }
-                                .labelStyle(answer == response.rawValue ? AnyLabelStyle(.titleAndIcon) : AnyLabelStyle(.titleOnly))
+                            Button { send(response, invitation) } label: { if answer == response.rawValue { Label(title, systemImage: "checkmark").labelStyle(.titleAndIcon) } else { Text(title) } }
                         }
                         if busy { ProgressView().controlSize(.small) }
                         Text(answer == nil ? "Your answer is mailed to \(invitation.organizer)." : "Answered. You can change it.")
@@ -69,10 +68,4 @@ struct InvitationCard: View {
             } catch { app.show(error) }
         }
     }
-}
-
-private struct AnyLabelStyle: LabelStyle {
-    private let make: (Configuration) -> AnyView
-    init(_ style: some LabelStyle) { make = { AnyView(style.makeBody(configuration: $0)) } }
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }

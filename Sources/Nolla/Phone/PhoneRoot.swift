@@ -230,10 +230,6 @@ private struct PhoneThread: View {
     /// Stays while the screen slides away, when nothing is open any more.
     @State private var thread: ThreadSummary?
 
-    private var leavesInbox: MailAction {
-        [.mailbox(.trash), .mailbox(.spam), .mailbox(.archive), .mailbox(.snoozed)].contains(model.place) ? .moveToInbox : .archive
-    }
-
     var body: some View {
         ZStack {
             if let thread { ThreadView(thread: thread, model: model).id(thread.id) } else { ProgressView() }
@@ -250,14 +246,14 @@ private struct PhoneThread: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
                     Section { UndoButton() }
-                    ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, leavesInbox == .archive ? .moveToInbox : .archive, .spam],
+                    ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, model.leaveOrReturn == .archive ? .moveToInbox : .archive, .spam],
                              [.unsubscribe, .autoArchive], [.translate, .print]], id: \.self) { group in
                         Section { ForEach(group, id: \.self) { button($0) } }
                     }
                 }
             }
             ToolbarItemGroup(placement: .bottomBar) {
-                button(leavesInbox)
+                button(model.leaveOrReturn)
                 button(.trash)
                 button(.snooze)
             }

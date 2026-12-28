@@ -220,7 +220,6 @@ struct LocalStackTests {
         try await service.setAutoArchive(false, for: sender, account: account)
         #expect(try await !service.isAutoArchived(sender, account: account))
         #expect(try await service.unsubscribeOptions(for: sent).links.isEmpty)
-        #expect(try await service.source(of: sent).count > 100)
     }
 
     /// Chat, confirmations and the text calls, against scripted answers of the stack's AI emulator.

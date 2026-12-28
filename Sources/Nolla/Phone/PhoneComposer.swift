@@ -62,7 +62,7 @@ struct PhoneComposer: View {
             .disabled(model.sending)
         }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) {
-            if case .success(let urls) = $0 { attach(urls) }
+            if case .success(let urls) = $0 { model.attach(urls) }
         }
         .photosPicker(isPresented: $choosingPhotos, selection: $photos, matching: .images, preferredItemEncoding: .compatible)
         .onChange(of: photos) { if !photos.isEmpty { take(photos) } }
@@ -126,22 +126,6 @@ struct PhoneComposer: View {
             guard let more = await model.continuation(of: (view.text as NSString).substring(to: place)) else { return }
             view.becomeFirstResponder()
             view.suggest(more, at: place)
-        }
-    }
-
-    private func attach(_ urls: [URL]) {
-        for url in urls {
-            // A picked file may only be read between these two calls.
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= MailService.attachmentLimit else {
-                    AppModel.shared.show(Toast(text: "\(url.lastPathComponent) does not fit. Attachments can be 15 MB in total.", isError: true))
-                    continue
-                }
-                model.attach(try Data(contentsOf: url), name: url.lastPathComponent, type: type)
-            } catch { AppModel.shared.show(error) }
         }
     }
 

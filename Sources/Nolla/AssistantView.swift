@@ -328,7 +328,7 @@ private struct PendingCard: View {
     private var output: JSON { call.output }
     private var plan: JSON { output["pendingAction"] }
     private var result: JSON? { model.confirmed[call.id] ?? (call.isConfirmed ? output : nil) }
-    private var isMail: Bool { ["send_email", "reply_email", "forward_email"].contains(action) }
+    private var isMail: Bool { ToolCall.isMail(action) }
     private var original: String { plan["content"].string ?? plan["messageHtml"].string.map(HTML.plainText) ?? "" }
 
     var body: some View {

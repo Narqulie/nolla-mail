@@ -174,7 +174,7 @@ final class AssistantModel {
     private func findRepeats(_ id: String) async {
         guard let turn = turns.first(where: { $0.id == id }), turn.isShared else { return }
         let cards = turn.asks.flatMap { ask in
-            ask.replies.flatMap(\.tools).compactMap { call in call.pendingAction.map { (ask.chat, call, $0) } }.filter { ["send_email", "reply_email", "forward_email"].contains($0.2) }
+            ask.replies.flatMap(\.tools).compactMap { call in call.pendingAction.map { (ask.chat, call, $0) } }.filter { ToolCall.isMail($0.2) }
         }
         guard Set(cards.map(\.0.accountId)).count > 1 else { return }
         var prepared: [SharedChat.Prepared] = []

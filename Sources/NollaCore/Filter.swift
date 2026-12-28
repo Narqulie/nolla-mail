@@ -12,7 +12,7 @@ public indirect enum Filter: Hashable, Sendable {
     case noneMatch(Filter)
     case mailbox(Mailbox)
     case read(Bool), starred(Bool), hasAttachment(Bool)
-    case section(String), label(String), folder(String)
+    case section(String), label(String)
     case from(String), to(String), subject(String)
     case before(Int64)
     /// By the size of the attachments, which is what makes mail large.
@@ -55,7 +55,6 @@ public indirect enum Filter: Hashable, Sendable {
         case .starred(let value): return "\(t).starred = \(value)"
         case .hasAttachment(let value): return "\(t).hasAttachments = \(value)"
         case .section(let value): return "\(t).inboxSection = \(value)"
-        case .folder(let value): return "\(t).folderId = \(value)"
         case .label(let id):
             return "\(t).pk IN (SELECT messagePk FROM messageLabel WHERE labelId = \(id))"
         case .from(let value): return "instr(swiftLowercaseString(\(t).sender), \(value.lowercased())) > 0"

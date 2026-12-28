@@ -62,6 +62,8 @@ public struct ToolCall: Hashable, Sendable, Identifiable {
         guard output["requiresConfirmation"].isTrue else { return nil }
         return output["actionType"].string ?? (output["pendingDelete"] == .null ? nil : "delete_split")
     }
+    /// Whether an action writes a message.
+    public static func isMail(_ action: String) -> Bool { ["send_email", "reply_email", "forward_email"].contains(action) }
     public var isConfirmed: Bool { output["confirmationState"].string == "confirmed" }
     public var isCancelled: Bool { output["confirmationState"].string == "cancelled" }
 }

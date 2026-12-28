@@ -101,7 +101,7 @@ struct MailToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            button([.mailbox(.trash), .mailbox(.spam), .mailbox(.archive), .mailbox(.snoozed)].contains(model.place) ? .moveToInbox : .archive)
+            button(model.leaveOrReturn)
             button(.trash)
             button(.snooze)
                 .popover(isPresented: panel(.snooze), arrowEdge: .bottom) { SnoozePanel(model: model) }

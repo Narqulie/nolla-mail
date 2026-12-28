@@ -470,11 +470,20 @@ final class ComposeModel {
     func attach(_ urls: [URL]) {
         guard ready else { return }
         for url in urls {
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
-            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            attach(name: url.lastPathComponent, type: type, size: size) {
-                try await Task.detached { try Data(contentsOf: url) }.value
+            // A file picked on an iPhone may only be read between these two calls.
+            let scoped = url.startAccessingSecurityScopedResource()
+            func finish() { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+                app.show(Toast(text: "\(url.lastPathComponent) could not be read.", isError: true))
+                finish()
+                continue
             }
+            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            let taken = attach(name: url.lastPathComponent, type: type, size: size) {
+                defer { finish() }
+                return try await Task.detached { try Data(contentsOf: url) }.value
+            }
+            if !taken { finish() }
         }
     }
 

@@ -5,14 +5,17 @@ struct Theme: Equatable {
     var scheme = Scheme.standard
     /// From clear glass, where the colour behind shines through, to milk glass.
     var milkiness = Self.middle
-    /// How solid a surface is on top of that. Nothing sets it yet.
-    var solidity = 0.0
 
     static let middle = 0.5
 
     /// How much of the frosted material is left. Below a quarter, text on a card would stand on bare colour.
     var frost: Double { min(1, 0.25 + milkiness * 1.5) }
     var milk: Double { max(0, milkiness - Self.middle) * 1.7 }
+
+    /// What the user asked of the whole system comes first.
+    func shown(opaque: Bool, highContrast: Bool) -> Theme {
+        highContrast ? Theme() : opaque ? Theme(scheme: scheme) : self
+    }
 }
 
 /// An accent, the ground behind the mail, and two lights on it.
@@ -63,7 +66,7 @@ struct ThemeStore: DynamicProperty {
     }
 }
 
-/// Brings the theme to a window. What the user asked of the whole system comes first.
+/// Brings the theme to a window.
 struct Themed: ViewModifier {
     private let store = ThemeStore()
     @Environment(\.colorScheme) private var mode
@@ -71,9 +74,7 @@ struct Themed: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     func body(content: Content) -> some View {
-        var theme = store.theme
-        if opaque || contrast == .increased { (theme.milkiness, theme.solidity) = (Theme.middle, 0) }
-        if contrast == .increased { theme.scheme = .standard }
+        let theme = store.theme.shown(opaque: opaque, highContrast: contrast == .increased)
         return content.environment(\.theme, theme).tint(theme.scheme.colors(mode)?.accent)
     }
 }

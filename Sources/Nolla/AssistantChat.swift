@@ -269,7 +269,7 @@ final class AssistantChat {
     /// Does what the user approved without the server's approval call, which knows nothing of tools that Claude Code ran.
     private func approveHere(_ call: ToolCall, action: String, text: String, service: MailService) async throws {
         switch action {
-        case "send_email", "reply_email", "forward_email":
+        case _ where ToolCall.isMail(action):
             let request = try await request(for: call, text: text), compose = ComposeModel(app: window.app)
             await compose.open(request)
             // A forgotten attachment or a wrong address is settled in the window.

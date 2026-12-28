@@ -246,10 +246,6 @@ public final class MailDatabase: Sendable {
 
     // MARK: Reading
 
-    public func thread(_ id: ThreadID) -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<[Message]>>> {
-        ValueObservation.tracking { try Self.messages($0, in: id) }.removeDuplicates()
-    }
-
     public func body(_ message: Message) -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<Body?>>> {
         ValueObservation.tracking { try Self.body($0, pk: message.pk) }.removeDuplicates()
     }

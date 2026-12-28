@@ -6,7 +6,7 @@
 
 - `Engine` runs one loop per account and does one thing at a time: the user's changes, then new mail, then the first listing. A page of mail can therefore not overwrite a change that was sent after it.
 - `message.confirmed` is what the server said. The other columns are that plus the pending rows in `operation`, recomputed by `MailDatabase.refresh`. A refused change is deleted and the old state shows again.
-- Only a refusal in Inbox Zero's own form counts as one. Anything else, such as a proxy's page, is tried again with a growing pause, and holds back only later changes to the same messages.
+- Only a refusal in Inbox Zero's own form counts as one. Anything else, such as a proxy's page, is tried again with a growing pause, up to twelve times in an hour, and holds back only later changes to the same messages. Then Nolla gives up and says so.
 - `keptMessage` holds text the server does not have: written half a second after the last key, when a window closes and when the app quits. It goes when the draft is saved or the message has gone out. What no window shows appears above the list.
 - `Change.undo` works out per message what brings it back. The server changes whole conversations for spam and labels, so the steps say again what the other messages were.
 - Gmail gives each user 6,000 units a minute, shared by the server and every copy of Nolla. The server reads whole messages, at 60 units each, so `Engine` spends at most 1,500 a minute: about 20 messages. Don't raise that share. Three copies at 1,500 are 4,500 of the 6,000 before the server has sorted anything, and only the rest after a refusal covers what goes over. After a refused read the whole mailbox rests for one minute, then two, up to 15. The user's changes still go out. A plain 500 on a listing does not rest the mailbox, because one bad message could then hold up new mail. The charge made before each request keeps it to two listings a minute.
@@ -14,7 +14,10 @@
 - Every send carries a delivery time ten seconds ahead. The server holds it, recognises repeats by its id, and delivers it even if the Mac goes to sleep.
 - `SearchQuery` runs Gmail's search syntax on the local store. For Gmail the same text also goes to `/api/threads`, because the mail API cannot search by person, date, size or label. An operator only the server knows shows no local guesses.
 - `ListRow.fold` makes bundles from the observed list. Codes, starred mail and tabs that are not bundled stay visible.
-- `Extras.swift` has the calls outside the mail API. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.
+- Spam and trash are not in Gmail's listing. Opening one of them asks for its 14 newest conversations, at the cost of a search, and at most once in five minutes.
+- The app opens with the accounts it knows. Accounts, tabs, labels, addresses and signatures are then read, and tried again after 30 seconds and more until all of it worked. These few requests are outside the engine's share.
+- A migration runs before the first window, so keep it short: iOS ends an app that takes long to start. Work through mail afterwards, as `indexAgain` does.
+- `Extras.swift` has the calls outside the mail API, and what goes with them: calendar replies, login codes and the warnings before a send. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.
 - Lists observe the database, so a write is all it takes to update every window.
 
 ## Interface
@@ -25,9 +28,10 @@ The look is shared with Mneme and follows Apple's Liquid Glass guidance (Human I
 - Titles are heavy and rounded. Everything else uses the system text styles.
 - Colour comes from the content. A person's colour is derived from their address and tints the top of the conversation, which the toolbar picks up. The only tinted control is Send.
 - The compose button sits over the list, actions on the conversation over the conversation, and search at the trailing edge.
-- `MailAction` lists every action once, with its title, icon, key and menu shortcut. The toolbar, menu bar, context menu, swipes and Keyboard Shortcuts window all read it.
+- `MailAction` lists every action once, with its title, icon, key and menu shortcut. The toolbar, menu bar, context menu, swipes and Keyboard Shortcuts window all read it. Keys that move around are not actions: the window lists those itself, in `ShortcutsView`.
 - An empty `Group` never runs its `task`. Views that load what they show start from a stack.
-- A toolbar `Menu` is missing from the accessibility tree, so toolbars use a button with a popover.
+- On the Mac a toolbar `Menu` is missing from the accessibility tree, so toolbars there use a button with a popover.
+- On the iPhone, the assistant's cards for mail offer Send only when the server itself runs the tool. Otherwise they open in the editor, since the phone cannot know what another device sent.
 - Problems that need the user show above the list. The foot of the sidebar only reports background work.
 - Don't use `fixedSize` in a column: the split view measures columns at almost no width, and the window grows to fit.
 - `SharedChat.swift` has the rules for one conversation over several mailboxes: what each assistant is told, when its answer counts, which cards repeat each other. `AssistantModel.swift` runs a question through them. The part Nolla adds to a question starts with `[Nolla <turn> <role>]`, and stored chats are put back together from it, so keep that line readable for older chats.
