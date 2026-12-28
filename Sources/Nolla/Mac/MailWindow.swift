@@ -15,7 +15,7 @@ struct MailWindow: View {
             Group {
                 if model.place == .scheduled, !model.isSearching { ScheduledList(model: model) } else { ThreadList(model: model) }
             }
-            .column()
+            .washed().column()
             .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 560)
             .toolbar {
                 // Over the list, apart from the actions on the open conversation.

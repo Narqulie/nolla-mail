@@ -12,7 +12,7 @@ struct ScheduledList: View {
 
     var body: some View {
         List(items ?? []) { item in row(item).washedRow() }
-            .listStyle(.inset).washed()
+            .listStyle(.inset)
             .overlay {
                 if let problem, items == nil {
                     ContentUnavailableView("Scheduled Mail Is Not Available", systemImage: "wifi.slash", description: Text(problem))

@@ -74,17 +74,37 @@ extension View {
     func dialog() -> some View { NavigationStack { navigationBarTitleDisplayMode(.inline) } }
     /// A row to press. A finger needs more room than a pointer.
     func pressable() -> some View { frame(minHeight: 44) }
-    /// What stands above a list and stays there. Rows fade out under it at a height of our own: the system's blur at the
-    /// top can stay stretched far over the list after a refresh (iOS 27.2).
+    /// What stands above a list and stays there. The list ends below it and its rows fade out at that edge. Under the bar
+    /// they would get the system's blur, which can stay stretched far over the list (iOS 27.2), and the sign of a refresh
+    /// would turn on top of the tabs.
     func topBar(@ViewBuilder _ bar: () -> some View) -> some View {
-        overlay { TopFade() }.safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { bar() } }
-            // Outside the bar, since the tabs in it are a scroll view under the title and have a blur of their own.
-            .scrollEdgeEffectHidden(true, for: .top)
+        VStack(spacing: 0) {
+            bar()
+            // Without the point of space a list with nothing above it would still reach under the title.
+            mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black }.ignoresSafeArea(edges: .bottom) }
+                .padding(.top, 1).modifier(RefreshSign())
+        }
+        // The tabs are a scroll view under the title and have a blur of their own.
+        .scrollEdgeEffectHidden(true, for: .top)
     }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.top, 12).padding(.horizontal, 8)
             .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }
+}
+
+extension EnvironmentValues { @Entry var refreshing = false }
+
+/// Turns above a list that is being refreshed. The system draws its own only in a list that reaches up to the title.
+private struct RefreshSign: ViewModifier {
+    @Environment(\.refreshing) private var refreshing
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            if refreshing { ProgressView().padding(.vertical, 10).transition(.opacity) }
+            content
+        }
+        .animation(.default, value: refreshing)
     }
 }
 
@@ -97,24 +117,5 @@ extension WindowModel {
     /// A panel is gone, and so is its reason to have conversations selected behind the list.
     func focusList() {
         Task { if opened == nil, panel == nil { selection = [] } }
-    }
-}
-
-/// The list's own background, laid over the rows from the top of the screen to the foot of the bars.
-private struct TopFade: View {
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        GeometryReader { place in
-            Group { if theme.scheme == .standard { Color(uiColor: .systemBackground) } else { Wash() } }
-                .mask(alignment: .top) {
-                    VStack(spacing: 0) {
-                        Color.black.frame(height: place.safeAreaInsets.top)
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 10)
-                    }
-                }
-                .ignoresSafeArea()
-        }
-        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

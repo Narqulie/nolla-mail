@@ -29,7 +29,7 @@ struct ThreadList: View {
                 // Reaching this means the end of the list is on screen.
                 Text(model.endNote ?? "").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 1).listRowSeparator(.hidden).washedRow().selectionDisabled().id(model.threads.count).onAppear { model.loadMore() }
             }
-            .listStyle(.inset).washed()
+            .listStyle(.inset)
             .contextMenu(forSelectionType: ThreadID.self) { ids in
                 if !ids.isEmpty {
                     ForEach(MailAction.contextGroups, id: \.self) { group in

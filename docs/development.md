@@ -36,6 +36,7 @@ The look is shared with Mneme and follows Apple's Liquid Glass guidance (Human I
 - Don't use `fixedSize` in a column: the split view measures columns at almost no width, and the window grows to fit.
 - `SharedChat.swift` has the rules for one conversation over several mailboxes: what each assistant is told, when its answer counts, which cards repeat each other. `AssistantModel.swift` runs a question through them. The part Nolla adds to a question starts with `[Nolla <turn> <role>]`, and stored chats are put back together from it, so keep that line readable for older chats.
 - `Theme.swift` is the only place for schemes and milkiness. Views say `.washed()` for the colour behind a list and `.pane()` for a surface, and take the accent from `.tint`. In the standard scheme, with milkiness in the middle, both add nothing: compare pictures before and after when you change them.
+- Under a scheme, one `Wash` lies behind the whole Mac window (`Ground`), and columns stand on it with `.column()`. Give no pane a background of its own. The toolbar is clear there, so scrolling content ends below it: `.belowToolbar()` for the conversation, `topBar` for the list. Measure the contrast of grey text in dark mode when you change the colours or the glass; it is at least 4.5 now.
 - SwiftUI's `Glass` has no opacity, so the system's own bars, toolbar buttons, search field and sidebar take only colour. A selected row on the Mac keeps the accent colour of System Settings.
 - A new filled button needs `.filledTint()` (`.sheetTint()` for the button Return presses in a sheet), and a new link `.linkButton()`. The accents of the dark schemes are light, and the system puts a white label on some of them.
 - Try a theme without touching saved settings: `open dist/Nolla.app --args -themeScheme synthwave -themeMilkiness 0.8`.
@@ -52,7 +53,7 @@ xcrun devicectl device install app --device <udid> build/Device/Build/Products/R
 ```
 
 - On the Mac the selected conversation is open. On the iPhone `WindowModel.opened` is, because its list clears the selection after every tap.
-- The system's blur at the top of an iPhone's list can stay stretched over the rows after a refresh (iOS 27.2). The tab strip has such a blur too when it stands right under the title. `topBar` hides both and lays `TopFade` there, whose height follows the bars and nothing else. To see the fault, let a refresh end while a finger still pulls, with tabs and without a warning card.
+- The system's blur at the top of an iPhone's list can stay stretched over the rows after a refresh (iOS 27.2), and its refresh sign turns on top of the tabs. So `topBar` ends the list below the bar, where it gets neither, and `RefreshSign` shows the refresh. The tabs are a scroll view right under the title and have such a blur too, which `topBar` hides.
 - UIKit stops the app when a notification delegate's `async` form finishes off the main thread. Use the completion handlers.
 - A card of the assistant has no Send on the iPhone. The server lists it as waiting after another device has sent it.
 - New mail comes when the app is opened, unless the server has an Apple push key. Push also needs an App ID with that capability: build with `PUSH_ENTITLEMENTS=Resources/Phone.entitlements`.
