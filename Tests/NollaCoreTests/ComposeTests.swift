@@ -1,0 +1,239 @@
+import Foundation
+import GRDB
+import SwiftUI
+import Testing
+@testable import Nolla
+@testable import NollaCore
+
+/// What a message window does with text when things go wrong.
+@Suite @MainActor struct ComposeTests {
+    private let db: MailDatabase
+    private let host = UUID().uuidString.lowercased()
+
+    init() async throws {
+        db = try MailDatabase()
+        try await db.setAccounts([Account(id: "a", email: "me@x.fi", provider: "google", disconnected: false)])
+    }
+
+    private func app(_ answer: @escaping StubServer.Answer) async throws -> AppModel {
+        let service = MailService(server: StubServer.server(host, answer), database: db)
+        try await service.startOffline()
+        await service.stop()
+        return AppModel(service: service)
+    }
+
+    private func unsent() async throws -> [KeptMessage] { try await db.pool.read { try MailDatabase.unsent($0) } }
+    private var drafts: [String] { StubServer.requests(host).filter { $0.hasSuffix(" drafts") || $0.hasSuffix(" d1") } }
+
+    private func written(_ app: AppModel) async -> ComposeModel {
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(accountId: "a", to: "ada@x.fi"))
+        model.subject = "Letter"
+        model.text = NSAttributedString(string: "Three paragraphs", attributes: RichText.base)
+        return model
+    }
+
+    @Test func textWrittenOfflineComesBackAndReachesTheServerLater() async throws {
+        let first = await written(try await app { _, _ in nil })
+        first.keep()
+        await #expect(throws: (any Error).self) { try await first.save() }
+        let kept = try #require(try await unsent().first)
+        #expect(kept.subject == "Letter")
+
+        let again = ComposeModel(app: try await app { _, path in path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}") })
+        await again.open(ComposeRequest(kept: kept))
+        #expect(again.text.string == "Three paragraphs" && again.to == "ada@x.fi")
+        try await again.save()
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func anImageInTheTextIsKeptToo() async throws {
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        let offline = try await app { _, _ in nil }, model = await written(offline)
+        let id = try #require(model.attachImage(png, name: "a.png", type: "image/png"))
+        model.text = try #require(RichText.image(png, contentId: id))
+        model.keep()
+        let again = ComposeModel(app: offline)
+        await again.open(ComposeRequest(kept: try #require(try await unsent().first)))
+        #expect(RichText.contentIds(in: again.text) == [id])
+    }
+
+    @Test func aDraftThatOnlyHalfLoadsIsNotSaved() async throws {
+        let model = ComposeModel(app: try await app { method, path in
+            path.hasSuffix("drafts") && method == "GET"
+                ? (200, #"{"draftId":"d1","from":"","to":"ada@x.fi","cc":"","bcc":"","subject":"S","html":"<p>Long text <img src=\"cid:i\"></p>","attachments":[{"attachmentId":"1","filename":"a.png","mimeType":"image/png","size":1,"inline":true,"contentId":"i"}]}"#)
+                : (500, "{}")
+        })
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        #expect(!model.ready && model.problem != nil)
+        model.subject = "Changed"
+        model.keep()
+        try await model.save()
+        #expect(await !model.send())
+        #expect(drafts == ["GET drafts"])
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func anUndoneMessageIsSavedWhenItsWindowCloses() async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : method == "DELETE" ? (200, #"{"status":"cancelled"}"#) : (404, "{}")
+        }
+        let model = await written(app)
+        #expect(await model.send())
+        #expect(try await unsent().isEmpty)
+        #expect(drafts.isEmpty)
+        app.undo()
+        for _ in 0..<100 where !ComposeModel.undone.values.contains(where: { $0 === model }) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await unsent().count == 1)
+        try await model.save()
+        #expect(drafts == ["POST drafts"])
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func textWrittenAfterItsMessageWentOutBecomesANewDraft() async throws {
+        // The server throws away a draft of a message it has sent.
+        nonisolated(unsafe) var saves = 0
+        let model = await written(try await app { _, path in
+            guard path.hasSuffix("drafts") else { return (404, "{}") }
+            saves += 1
+            return (200, saves == 1 ? #"{"draftId":"gone","messageId":null,"sessionSent":true}"# : #"{"draftId":"d1","messageId":"m1"}"#)
+        })
+        let old = model.sessionId
+        try await model.save()
+        #expect(drafts == ["POST drafts", "POST drafts"] && model.sessionId != old)
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func textWhoseDraftIsGoneBecomesANewDraft() async throws {
+        nonisolated(unsafe) var made = 0
+        let model = await written(try await app { method, path in
+            if path.hasSuffix("/d1") {
+                return method == "PUT" ? (400, #"{"error":"Could not find this draft.","isKnownError":true}"#) : (404, #"{"error":"Draft not found.","code":"DRAFT_NOT_FOUND"}"#)
+            }
+            guard path.hasSuffix("drafts") else { return (404, "{}") }
+            made += 1
+            return (200, #"{"draftId":"d\#(made)","messageId":"m1"}"#)
+        })
+        try await model.save()
+        model.subject = "Changed"
+        try await model.save()
+        #expect(drafts == ["POST drafts", "PUT d1", "GET d1", "POST drafts"])
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func aMessageWhoseDraftIsGoneIsNotSentUnasked() async throws {
+        let model = await written(try await app { method, path in
+            path.hasSuffix("/d1") ? (404, #"{"error":"Draft not found.","code":"DRAFT_NOT_FOUND"}"#)
+                : path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
+        })
+        try await model.save()
+        #expect(await !model.send())
+        #expect(try await db.nextOperation(account: "a") == nil)
+    }
+
+    @Test func signingOutSaysWhatWouldBeLost() async throws {
+        let app = try await app { _, _ in nil }
+        #expect(await app.lossAtSignOut().isEmpty)
+        #expect(await written(app).send())
+        try await db.enqueue(.archive, messages: ["x"], account: "a")
+        #expect(await app.lossAtSignOut() == " You would lose 1 message that is not sent and 1 change the server does not have yet.")
+    }
+
+    @Test func anOlderSaveDoesNotDropNewerText() async throws {
+        // The first save is slow and works; the second one fails.
+        nonisolated(unsafe) var saves = 0
+        let model = await written(try await app { _, path in
+            guard path.hasSuffix("/api/user/drafts") || path.hasSuffix("/d1") else { return (404, "{}") }
+            saves += 1
+            if saves == 1 { Thread.sleep(forTimeInterval: 0.3) }
+            return saves == 1 ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : nil
+        })
+        let first = Task { try await model.save() }
+        try await Task.sleep(for: .milliseconds(100))
+        model.subject = "Newer"
+        await #expect(throws: (any Error).self) { try await model.save() }
+        try await first.value
+        #expect(try await unsent().map(\.subject) == ["Newer"])
+    }
+
+    @Test func theAssistantsReplyGoesToTheAddressOnItsCard() async throws {
+        let call = ToolCall(id: "c", name: "replyEmail", output: .object([
+            "requiresConfirmation": .bool(true), "actionType": .string("reply_email"), "reference": .object(["from": .string("boss@x.fi")]),
+            "pendingAction": .object(["messageId": .string("m"), "content": .string("Yes")]),
+        ]), dynamic: true)
+        // The address can be asked for once; a second look would fail and fall back to the sender.
+        nonisolated(unsafe) var asked = 0
+        let app = try await app { _, path in
+            guard path.hasSuffix("/api/threads/t") else { return (404, "{}") }
+            asked += 1
+            return asked == 1 ? (200, #"{"thread":{"messages":[{"id":"m","headers":{"reply-to":"other@x.fi"}}]}}"#) : (500, "{}")
+        }
+        _ = try await message(from: "boss@x.fi", draft: false)
+        let window = WindowModel(app: app), chat = AssistantChat(window: window, accountId: "a")
+        await chat.findReplyRecipient(for: call)
+        #expect(chat.replyRecipients["c"] == "other@x.fi")
+        let model = ComposeModel(app: app)
+        await model.open(try await chat.request(for: call, text: "Yes"))
+        #expect(model.to == "other@x.fi")
+    }
+
+    @Test func aForwardWithoutItsMessageDoesNotOpen() async throws {
+        let model = ComposeModel(app: try await app { _, _ in nil })
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        #expect(!model.ready && model.problem != nil)
+        #expect(await !model.send())
+    }
+
+    /// One file is too large, the other does not arrive.
+    @Test(arguments: [20_000_000, 10]) func aForwardThatLacksAFileIsNotSentUnseen(size: Int) async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"Hei","attachments":[{"attachmentId":"1","filename":"a.pdf","mimeType":"application/pdf","size":\#(size),"inline":false}]}]}"#)
+                : path.hasSuffix("drafts") || path.hasSuffix("/d1") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (500, "{}")
+        }
+        let model = ComposeModel(app: app)
+        var request = ComposeRequest(kind: .forward, message: try await message(draft: false))
+        request.to = "friend" + "@" + "example.com"
+        await model.open(request)
+        #expect(model.ready)
+        #expect(await !model.send(unattended: true))
+        #expect(model.incomplete && model.files.isEmpty)
+        #expect(try await db.nextOperation(account: "a") == nil)
+        // The user has seen the notice and can send it as it is.
+        #expect(await model.send())
+    }
+
+    /// The same chat can be open in two windows, and its card shows again after a restart.
+    @Test(arguments: [true, false]) func aCardThatIsSettledSendsNothingElsewhere(inEditor: Bool) async throws {
+        let call = ToolCall(id: UUID().uuidString, name: "sendEmail", output: .object([
+            "requiresConfirmation": .bool(true), "actionType": .string("send_email"),
+            "pendingAction": .object(["to": .string("friend" + "@" + "example.com"), "subject": .string("S"), "content": .string("Yes")]),
+        ]), dynamic: true)
+        let app = try await app { _, _ in (404, "{}") }, window = WindowModel(app: app)
+        let one = AssistantChat(window: window, accountId: "a"), two = AssistantChat(window: window, accountId: "a")
+        let card = ChatMessage(id: "m", isUser: false, parts: [.tool(call)])
+        func queued() async throws -> Int { try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM operation")! } }
+        func confirm(_ chat: AssistantChat) { chat.confirm(call, in: card, text: "Yes", changed: false) }
+
+        if inEditor { await one.edit(call, text: "Yes") } else {
+            confirm(one)
+            confirm(two)
+            for _ in 0..<100 where one.confirmed[call.id] == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        confirm(two)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await queued() == (inEditor ? 0 : 1))
+        #expect(inEditor ? two.edited.contains(call.id) : two.confirmed[call.id] != nil)
+        await two.edit(call, text: "Yes")
+        #expect(two.edited.contains(call.id) == inEditor)
+    }
+
+    private func message(from sender: String = "me", draft: Bool = true) async throws -> Message {
+        try await db.pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO message (accountId, id, threadId, receivedAt, subject, preview, sender, recipients, cc, bcc, read, starred, inbox, sent, draft, trash,
+                    spam, hasAttachments, hidden, confirmed, syncedAt) VALUES ('a', 'm', 't', 1, 'S', '', ?, '[]', '[]', '[]', 1, 0, 0, 0, ?, 0, 0, 0, 0, ?, 1)
+                """, arguments: [sender, draft, MailDatabase.encode(MessageFields())])
+            return try Message.fetchOne(db, sql: "SELECT * FROM message")!
+        }
+    }
+}

@@ -1,0 +1,83 @@
+# Development
+
+`Sources/NollaCore` holds everything without a window: the server calls, the local store, sync and message text. `Sources/Nolla` is the app.
+
+## How mail moves
+
+- `Engine` runs one loop per account and does one thing at a time: the user's changes, then new mail, then the first listing. A page of mail can therefore not overwrite a change that was sent after it.
+- `message.confirmed` is what the server said. The other columns are that plus the pending rows in `operation`, recomputed by `MailDatabase.refresh`. A refused change is deleted and the old state shows again.
+- Only a refusal in Inbox Zero's own form counts as one. Anything else, such as a proxy's page, is tried again with a growing pause, and holds back only later changes to the same messages.
+- `keptMessage` holds text the server does not have: written half a second after the last key, when a window closes and when the app quits. It goes when the draft is saved or the message has gone out. What no window shows appears above the list.
+- `Change.undo` works out per message what brings it back. The server changes whole conversations for spam and labels, so the steps say again what the other messages were.
+- Gmail gives each user 6,000 units a minute, shared by the server and every copy of Nolla. The server reads whole messages, at 60 units each, so `Engine` spends at most 1,500 a minute: about 20 messages. Don't raise that share. Three copies at 1,500 are 4,500 of the 6,000 before the server has sorted anything, and only the rest after a refusal covers what goes over. After a refused read the whole mailbox rests for one minute, then two, up to 15. The user's changes still go out. A plain 500 on a listing does not rest the mailbox, because one bad message could then hold up new mail. The charge made before each request keeps it to two listings a minute.
+- Undo marks a send as cancelled on this Mac first. The engine then tells the server, which also takes a cancel for a message it has not seen.
+- Every send carries a delivery time ten seconds ahead. The server holds it, recognises repeats by its id, and delivers it even if the Mac goes to sleep.
+- `SearchQuery` runs Gmail's search syntax on the local store. For Gmail the same text also goes to `/api/threads`, because the mail API cannot search by person, date, size or label. An operator only the server knows shows no local guesses.
+- `ListRow.fold` makes bundles from the observed list. Codes, starred mail and tabs that are not bundled stay visible.
+- `Extras.swift` has the calls outside the mail API. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.
+- Lists observe the database, so a write is all it takes to update every window.
+
+## Interface
+
+The look is shared with Mneme and follows Apple's Liquid Glass guidance (Human Interface Guidelines, as of September 2026). `Style.swift` holds the shared parts.
+
+- Glass is for controls and navigation: the toolbar, the sidebar, the open tab and the undo message. Content sits on standard materials: one card per message, corner radius 20.
+- Titles are heavy and rounded. Everything else uses the system text styles.
+- Colour comes from the content. A person's colour is derived from their address and tints the top of the conversation, which the toolbar picks up. The only tinted control is Send.
+- The compose button sits over the list, actions on the conversation over the conversation, and search at the trailing edge.
+- `MailAction` lists every action once, with its title, icon, key and menu shortcut. The toolbar, menu bar, context menu, swipes and Keyboard Shortcuts window all read it.
+- An empty `Group` never runs its `task`. Views that load what they show start from a stack.
+- A toolbar `Menu` is missing from the accessibility tree, so toolbars use a button with a popover.
+- Problems that need the user show above the list. The foot of the sidebar only reports background work.
+- Don't use `fixedSize` in a column: the split view measures columns at almost no width, and the window grows to fit.
+- `SharedChat.swift` has the rules for one conversation over several mailboxes: what each assistant is told, when its answer counts, which cards repeat each other. `AssistantModel.swift` runs a question through them. The part Nolla adds to a question starts with `[Nolla <turn> <role>]`, and stored chats are put back together from it, so keep that line readable for older chats.
+- `Theme.swift` is the only place for schemes and milkiness. Views say `.washed()` for the colour behind a list and `.pane()` for a surface, and take the accent from `.tint`. In the standard scheme, with milkiness in the middle, both add nothing: compare pictures before and after when you change them.
+- SwiftUI's `Glass` has no opacity, so the system's own bars, toolbar buttons, search field and sidebar take only colour. A selected row on the Mac keeps the accent colour of System Settings.
+- A new filled button needs `.filledTint()` (`.sheetTint()` for the button Return presses in a sheet), and a new link `.linkButton()`. The accents of the dark schemes are light, and the system puts a white label on some of them.
+- Try a theme without touching saved settings: `open dist/Nolla.app --args -themeScheme synthwave -themeMilkiness 0.8`.
+- The icon is an Icon Composer file. Edit `Resources/AppIcon.icon`, not a bitmap.
+
+## iPhone
+
+The iPhone app is built from the same sources. `Sources/Nolla/Mac` and `Sources/Nolla/Phone` hold what differs, and `Platform.swift` in each has the same members. `swift build` leaves out `Phone`, `project.yml` leaves out `Mac`.
+
+```bash
+xcodegen
+xcodebuild -project Nolla.xcodeproj -scheme Nolla -configuration Release -destination generic/platform=iOS -derivedDataPath build/Device DEVELOPMENT_TEAM=<team> build
+xcrun devicectl device install app --device <udid> build/Device/Build/Products/Release-iphoneos/Nolla.app
+```
+
+- On the Mac the selected conversation is open. On the iPhone `WindowModel.opened` is, because its list clears the selection after every tap.
+- A pull to refresh must not end while a finger is down. On iOS 27.2 the blur behind the navigation bar then stays about 60 points too tall when nothing stands above the list. `PhoneList` waits for the list to come to rest.
+- UIKit stops the app when a notification delegate's `async` form finishes off the main thread. Use the completion handlers.
+- A card of the assistant has no Send on the iPhone. The server lists it as waiting after another device has sent it.
+- New mail comes when the app is opened, unless the server has an Apple push key. Push also needs an App ID with that capability: build with `PUSH_ENTITLEMENTS=Resources/Phone.entitlements`.
+
+## Mail HTML
+
+`TagWalk` goes through mail once and sees every tag a browser would. Use `HTML.filter` to remove something from mail, not a regular expression: one that searches ahead from every tag can be made to run for minutes, and removing text can join its surroundings into a new tag.
+
+## Tests
+
+`swift test` needs no server: `StubServer` answers for one in the engine and composer tests. The full round trip runs against Inbox Zero's own development stack, which has a made-up mailbox:
+
+```bash
+# in a checkout of Inbox Zero, with Node 24, PostgreSQL and Redis installed
+pnpm install && pnpm local:start --port 3017
+
+# here
+NOLLA_TEST_SERVER=http://localhost:3017 NOLLA_TEST_COOKIE_FILE=/tmp/nolla-cookie swift test
+```
+
+The test signs in and writes its session to the cookie file. A debug build can then open that mailbox without a browser:
+
+```bash
+CONFIG=debug scripts/bundle.sh
+NOLLA_SERVER=http://localhost:3017 NOLLA_COOKIE="$(cat /tmp/nolla-cookie)" dist/Nolla.app/Contents/MacOS/Nolla
+```
+
+The stack does not decode non-English subjects and file names the way Gmail does, so they look garbled there.
+
+## Release
+
+On the Mac that holds the Developer ID certificate: write `docs/releases/vX.Y.Z.md`, set the version in `scripts/bundle.sh` and `project.yml`, commit to `main`, then run `scripts/release.sh X.Y.Z`. It tests, builds, signs, notarizes, tags, publishes the GitHub release and updates the cask in `Narqulie/homebrew-tap`.

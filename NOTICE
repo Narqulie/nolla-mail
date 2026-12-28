@@ -1,0 +1,21 @@
+Nolla
+Copyright (C) 2026 Henrik Aminoff
+
+Nolla is free software under the GNU Affero General Public License, version 3 (see LICENSE).
+
+Nolla is a client for Inbox Zero (https://github.com/elie222/inbox-zero),
+Copyright (C) 2025 Inbox Zero Inc. To work with that server it uses the
+server's own names: addresses, fields, tool names, the words the assistant's
+links are written in, and the sentence that ends an unfinished reply. It
+applies split inbox filters and the order of changes the way the server does.
+It contains no source file of Inbox Zero.
+
+Inbox Zero itself is licensed under the AGPL v3 with additional terms, which
+limit commercial use and require a licence for organisations with five or more
+business users. Read them in Inbox Zero's LICENSE
+file before you use it or Nolla commercially or in a larger organisation.
+
+Nolla uses GRDB.swift (https://github.com/groue/GRDB.swift), Copyright (C)
+2015-2025 Gwendal Roue, under the MIT licence.
+
+Nolla is an independent project. Inbox Zero Inc. does not make, endorse or support it.

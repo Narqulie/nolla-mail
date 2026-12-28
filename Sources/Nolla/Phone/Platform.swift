@@ -1,0 +1,94 @@
+import AuthenticationServices
+import NollaCore
+import SwiftUI
+import UniformTypeIdentifiers
+import UserNotifications
+import WebKit
+
+/// What the Mac and the iPhone do differently. Mac/Platform.swift has the same members.
+enum Platform {
+    typealias Window = UIWindow
+
+    static let device = "iPhone"
+    /// An iPhone does not know what another device sent from a card of the assistant, so mail goes through the editor here.
+    static let sendsFromCards = false
+    /// Whether a field may take the cursor by itself. On an iPhone that brings up the keyboard.
+    static let takesCursor = false
+    static var isActive: Bool { UIApplication.shared.applicationState == .active }
+
+    static func copy(_ text: String) { UIPasteboard.general.string = text }
+    static func open(_ url: URL) { UIApplication.shared.open(url) }
+    /// Says that there is nothing to do.
+    static func refuse() { AppModel.shared.show(Toast(text: "This works on mail from one sender.", isError: true)) }
+    static func setBadge(_ count: Int) { UNUserNotificationCenter.current().setBadgeCount(count) }
+    static func bringForward() {}
+
+    static func connected(_ service: MailService, folder: URL) {
+        // The server has the mail, so it need not go into a backup of the iPhone.
+        var folder = folder, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        Push.connected(service)
+    }
+
+    static func leaving(_ service: MailService) async { await Push.leaving(service) }
+
+    private static var window: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    }
+    /// Sign-in starts from a button, so there is a window.
+    static var signInAnchor: ASPresentationAnchor { window! }
+
+    static var appIcon: Image { Image("Icon") }
+    static func icon(forFile name: String) -> Image {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
+        let known: [(UTType, String)] = [(.image, "photo"), (.pdf, "text.document"), (.movie, "film"), (.audio, "waveform"), (.archive, "archivebox"),
+                                         (.spreadsheet, "tablecells"), (.presentation, "play.rectangle"), (.calendarEvent, "calendar"), (.text, "text.document")]
+        return Image(systemName: known.first { type.conforms(to: $0.0) }?.1 ?? "document")
+    }
+
+    /// Loads files, then asks where to put copies of them.
+    static func save(_ names: [String], _ load: (Int) async throws -> Data) async throws {
+        var urls: [URL] = []
+        for (index, name) in names.enumerated() { urls.append(try Preview.file(try await load(index), name: name)) }
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        top?.present(UIDocumentPickerViewController(forExporting: urls, asCopy: true), animated: true)
+    }
+
+    static func print(_ view: WKWebView, title: String, from window: UIWindow?) async {
+        let printer = UIPrintInteractionController.shared, info = UIPrintInfo.printInfo()
+        info.jobName = title
+        printer.printInfo = info
+        printer.printFormatter = view.viewPrintFormatter()
+        await withCheckedContinuation { done in
+            if !printer.present(animated: true, completionHandler: { _, _, _ in done.resume() }) { done.resume() }
+        }
+    }
+}
+
+extension View {
+    /// The size of a window or a dialog. An iPhone has none to choose.
+    func windowSize(width: CGFloat, height: CGFloat? = nil) -> some View { self }
+    /// A form with its own buttons. An iPhone needs a bar to show them in.
+    func dialog() -> some View { NavigationStack { navigationBarTitleDisplayMode(.inline) } }
+    /// A row to press. A finger needs more room than a pointer.
+    func pressable() -> some View { frame(minHeight: 44) }
+    /// What a popover shows. An iPhone shows it as a sheet.
+    func panel(width: CGFloat) -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.top, 12).padding(.horizontal, 8)
+            .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == BorderlessButtonStyle {
+    /// The Mac's link style, which an iPhone draws like any other button without a border.
+    static var link: BorderlessButtonStyle { .borderless }
+}
+
+extension WindowModel {
+    /// A panel is gone, and so is its reason to have conversations selected behind the list.
+    func focusList() {
+        Task { if opened == nil, panel == nil { selection = [] } }
+    }
+}

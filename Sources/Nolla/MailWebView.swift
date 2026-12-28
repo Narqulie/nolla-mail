@@ -1,0 +1,179 @@
+import NollaCore
+import SwiftUI
+import WebKit
+
+/// Shows one message. The mail's own scripts are off, the page policy blocks the network unless images are allowed,
+/// nothing is stored, and every link leaves for the browser.
+struct MailWebView {
+    let html: String
+    @Binding var height: CGFloat
+    /// Finds an image inside the message by its content id.
+    let inline: (String) async -> (Data, String)?
+    let mailto: (String) -> Void
+
+    #if os(macOS)
+    private static let fit = ""
+    #else
+    /// Shrinks a page that is wider than the screen, such as a newsletter, so that all of it shows. Zooming in still works.
+    private static let fit = """
+        if (innerWidth !== width) { width = innerWidth; document.body.style.zoom = ''; }
+        const wide = document.documentElement.scrollWidth;
+        if (wide > width + 1) document.body.style.zoom = Math.max(0.4, width / wide * (Number(document.body.style.zoom) || 1));
+        """
+    #endif
+
+    /// Reports the height of the page. It runs in its own script world, out of reach of the mail.
+    private static let measure = WKUserScript(source: """
+        let width = 0;
+        new ResizeObserver(() => {
+        \(fit)
+        webkit.messageHandlers.height.postMessage(Math.ceil(document.documentElement.getBoundingClientRect().height));
+        }).observe(document.documentElement);
+        """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+
+    private func makeView(_ coordinator: Coordinator) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.setURLSchemeHandler(coordinator, forURLScheme: "cid")
+        config.userContentController.addUserScript(Self.measure)
+        config.userContentController.add(WeakHandler(coordinator), contentWorld: .defaultClient, name: "height")
+        #if os(macOS)
+        let view = PassThroughWebView(frame: .zero, configuration: config)
+        view.setValue(false, forKey: "drawsBackground")
+        #else
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        // The conversation scrolls, not the message in it. Mail that is zoomed in can still move sideways.
+        view.scrollView.bounces = false
+        // A preview would load the page a link points at, and tell its site.
+        view.allowsLinkPreview = false
+        view.scrollView.showsVerticalScrollIndicator = false
+        coordinator.follow(view.scrollView)
+        #endif
+        view.navigationDelegate = coordinator
+        view.uiDelegate = coordinator
+        view.underPageBackgroundColor = .clear
+        return view
+    }
+
+    private func update(_ view: WKWebView, _ coordinator: Coordinator) {
+        coordinator.parent = self
+        guard coordinator.shown != html else { return }
+        coordinator.shown = html
+        coordinator.loading = true
+        view.loadHTMLString(html, baseURL: nil)
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler, WKScriptMessageHandler {
+        var parent: MailWebView
+        var shown: String?
+        /// Only the load this view starts may go through; anything else the page tries is refused.
+        var loading = false
+        private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+        init(_ parent: MailWebView) { self.parent = parent }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let height = message.body as? Double, height > 0 else { return }
+            pageHeight = height
+            resize()
+        }
+
+        private var pageHeight = 0.0
+        private func resize() {
+            let height = min(pageHeight * scale, 30_000)
+            if height > 0, abs(parent.height - height) > 0.5 { parent.height = height }
+        }
+
+        #if os(macOS)
+        private let scale = 1.0
+        #else
+        /// An iPhone shrinks a page that is wider than the screen.
+        private var scale: Double { Double(scroller?.zoomScale ?? 1) }
+        private weak var scroller: UIScrollView?
+        private var zooming: NSKeyValueObservation?
+
+        func follow(_ view: UIScrollView) {
+            scroller = view
+            zooming = view.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.resize() } }
+        }
+        #endif
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if loading, action.navigationType == .other, action.targetFrame?.isMainFrame == true {
+                loading = false
+                return .allow
+            }
+            if action.navigationType == .linkActivated { open(action.request.url) }
+            return .cancel
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if action.navigationType == .linkActivated { open(action.request.url) }
+            return nil
+        }
+
+        private func open(_ url: URL?) {
+            guard let url else { return }
+            switch url.scheme?.lowercased() {
+            case "http", "https": Platform.open(url)
+            case "mailto": parent.mailto(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "")
+            default: break
+            }
+        }
+
+        func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+            let url = task.request.url!
+            let id = String(url.absoluteString.dropFirst("cid:".count)).removingPercentEncoding ?? ""
+            let key = ObjectIdentifier(task)
+            tasks[key] = Task {
+                let found = await parent.inline(id)
+                // WebKit raises an exception when a stopped task is answered.
+                guard tasks.removeValue(forKey: key) != nil else { return }
+                guard let (data, type) = found, type.hasPrefix("image/") else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
+                task.didReceive(URLResponse(url: url, mimeType: type, expectedContentLength: data.count, textEncodingName: nil))
+                task.didReceive(data)
+                task.didFinish()
+            }
+        }
+
+        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) { tasks.removeValue(forKey: ObjectIdentifier(task))?.cancel() }
+    }
+
+    /// The content controller keeps its handlers alive, which would keep every closed message in memory.
+    private final class WeakHandler: NSObject, WKScriptMessageHandler {
+        weak var target: Coordinator?
+        init(_ target: Coordinator) { self.target = target }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            target?.userContentController(controller, didReceive: message)
+        }
+    }
+
+    #if os(macOS)
+    /// The conversation scrolls, not the message in it. Wide mail can still scroll sideways.
+    private final class PassThroughWebView: WKWebView {
+        override func scrollWheel(with event: NSEvent) {
+            if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+        }
+    }
+    #endif
+}
+
+#if os(macOS)
+extension MailWebView: NSViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> WKWebView { makeView(context.coordinator) }
+    func updateNSView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+}
+#else
+extension MailWebView: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> WKWebView { makeView(context.coordinator) }
+    func updateUIView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+}
+#endif

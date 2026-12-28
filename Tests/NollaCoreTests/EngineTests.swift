@@ -1,0 +1,359 @@
+import Foundation
+import GRDB
+import Testing
+@testable import NollaCore
+
+/// A server made of closures. Each test has its own host, so tests can run side by side.
+final class StubServer: URLProtocol, @unchecked Sendable {
+    typealias Answer = @Sendable (_ method: String, _ path: String) -> (Int, String)?
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var answers: [String: Answer] = [:]
+    nonisolated(unsafe) private static var log: [String: [String]] = [:]
+
+    /// `answer` returns a status and a body, or nil for no connection. A negative status is another `URLError` code.
+    static func server(_ host: String, _ answer: @escaping Answer) -> Server {
+        lock.withLock { answers[host] = answer }
+        return Server(baseURL: URL(string: "https://\(host)")!, cookie: "c", protocolClasses: [StubServer.self])
+    }
+    static func requests(_ host: String) -> [String] { lock.withLock { log[host] ?? [] } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!, host = url.host!, method = request.httpMethod!
+        let answer = Self.lock.withLock {
+            Self.log[host, default: []].append("\(method) \(url.lastPathComponent)")
+            return Self.answers[host]
+        }
+        let (status, body) = answer?(method, url.path) ?? (URLError.Code.notConnectedToInternet.rawValue, "")
+        guard status >= 0 else {
+            client!.urlProtocol(self, didFailWithError: URLError(URLError.Code(rawValue: status)))
+            return
+        }
+        client!.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client!.urlProtocol(self, didLoad: Data(body.utf8))
+        client!.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class Events: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [EngineEvent] = []
+    func add(_ event: EngineEvent) { lock.withLock { all.append(event) } }
+    var failures: [String] { lock.withLock { all.compactMap { if case .operationFailed(_, let text) = $0 { text } else { nil } } } }
+    var signedOut: Bool { lock.withLock { all.contains { if case .signedOut = $0 { true } else { false } } } }
+    var problems: [String] { lock.withLock { all.compactMap { if case .status(_, .problem(let text)) = $0 { text } else { nil } } } }
+}
+
+@Suite struct EngineTests {
+    private let db: MailDatabase
+    private let host = UUID().uuidString.lowercased()
+    private let events = Events()
+
+    init() throws {
+        db = try MailDatabase()
+        try db.pool.write { db in
+            try db.execute(sql: "INSERT INTO account (id, position, json) VALUES ('a', 0, '{}')")
+            try Stream(accountId: "a", streamId: "s", generation: "nolla", kind: "account", low: false, checkpoint: "c", scanned: true).insert(db)
+        }
+    }
+
+    private func engine(_ answer: @escaping StubServer.Answer) -> Engine {
+        Engine(account: "a", server: StubServer.server(host, answer), database: db) { [events] in events.add($0) }
+    }
+
+    private func mail(session: String = "compose") -> OutgoingMail {
+        OutgoingMail(from: nil, to: ["ada@x.fi"], cc: [], bcc: [], subject: "Important", html: "<div>my words</div>", quotedHtml: "",
+                     replyToMessageId: nil, replyToThreadId: nil, providerDraftId: nil, sessionId: session, draftMessageIds: [])
+    }
+
+    private func queued() async throws -> Int { try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM operation")! } }
+    private func unsent() async throws -> [KeptMessage] { try await db.pool.read { try MailDatabase.unsent($0) } }
+    /// Makes postponed work due now.
+    private func passTime() async throws { try await db.pool.write { try $0.execute(sql: "UPDATE operation SET nextAttemptAt = 0") } }
+
+    @Test(arguments: ["NO_REFRESH_TOKEN", "MICROSOFT_AUTH_EXPIRED"])
+    func oneDisconnectedMailboxDoesNotEndTheSession(code: String) async throws {
+        let engine = engine { _, _ in (401, #"{"error":"Authorization required.","errorCode":"\#(code)","isKnownError":true}"#) }
+        await engine.start()
+        for _ in 0..<100 where events.problems.isEmpty && !events.signedOut { try await Task.sleep(for: .milliseconds(20)) }
+        await engine.stop()
+        #expect(!events.signedOut)
+        #expect(events.problems.first == MailError.reconnectAccount.localizedDescription)
+    }
+
+    @Test(arguments: [(500, "{}"), (429, #"{"error":{"code":"throttled","retryAfterMs":1000}}"#), (409, #"{"status":"reset_required"}"#), (502, "<html>Bad gateway</html>")])
+    func aChangeTheServerCannotTakeDoesNotStopNewMail(status: Int, body: String) async throws {
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        let engine = engine { method, path in
+            method == "PUT" ? (status, body) : path.hasSuffix("scopes") ? (200, #"{"scopes":[],"nextPage":null}"#) : (200, #"{"status":"paused"}"#)
+        }
+        for _ in 0..<3 { _ = try await engine.step() }
+        #expect(StubServer.requests(host).contains("POST changes"))
+        #expect(try await queued() == 1)
+        #expect(events.failures.isEmpty)
+    }
+
+    @Test func aFailingChangeHoldsBackOnlyChangesToTheSameMail() async throws {
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        try await db.enqueue(.starred(true), messages: ["m1"], account: "a")
+        try await db.enqueue(.read(true), messages: ["m2"], account: "a")
+        try await db.postpone(try #require(try await db.nextOperation(account: "a")), seconds: 60, failed: true)
+        #expect(try await db.nextOperation(account: "a")?.change == .read(true))
+    }
+
+    @Test func aChangeThatKeepsFailingIsGivenUp() async throws {
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        let engine = engine { _, _ in (500, "{}") }
+        for _ in 0...Engine.maxAttempts {
+            try await passTime()
+            _ = try? await engine.step()
+        }
+        #expect(try await queued() == 0)
+        #expect(events.failures.count == 1)
+    }
+
+    @Test(arguments: [(302, ""), (403, "<html>Log in</html>"), (200, #"{"status":17}"#), (409, #"{"error":{"code":"unsupported_version"}}"#)])
+    func anAnswerThatIsNoVerdictKeepsTheSendInTheQueue(status: Int, body: String) async throws {
+        try await db.enqueue(mail(), account: "a")
+        let engine = engine { _, _ in (status, body) }
+        _ = try await engine.step()
+        #expect(try await queued() == 1)
+        // The user hears once that it is not out yet.
+        try await passTime()
+        _ = try await engine.step()
+        #expect(events.failures.count == 1)
+    }
+
+    @Test func aRefusedSendLeavesItsTextOnThisMac() async throws {
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data("text".utf8)))
+        try await db.enqueue(mail(), account: "a")
+        #expect(try await unsent().isEmpty)
+        let engine = engine { _, _ in (400, #"{"error":{"code":"invalid"}}"#) }
+        _ = try await engine.step()
+        #expect(try await queued() == 0)
+        #expect(events.failures.count == 1)
+        #expect(try await unsent().map(\.content) == [Data("text".utf8)])
+    }
+
+    @Test func aDeliveredSendLeavesNothingBehind() async throws {
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data("text".utf8)))
+        try await db.enqueue(mail(), account: "a")
+        let engine = engine { _, _ in (200, #"{"status":"confirmed","targets":[]}"#) }
+        _ = try await engine.step()
+        #expect(try await queued() == 0)
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM keptMessage") } == 0)
+    }
+
+    @Test func undoOffline() async throws {
+        let id = try await db.enqueue(mail(), account: "a")
+        let offline = engine { _, _ in nil }
+        _ = try? await offline.step()
+        #expect(try await offline.cancelSend(id) == .cancelled)
+        // Back online, the server hears of the undo and never of the message.
+        let before = StubServer.requests(host).count
+        let online = engine { method, _ in method == "DELETE" ? (200, #"{"status":"cancelled"}"#) : (500, "{}") }
+        _ = try await online.step()
+        #expect(StubServer.requests(host).dropFirst(before) == ["DELETE \(id)"])
+        #expect(try await queued() == 0)
+        #expect(events.failures.isEmpty)
+    }
+
+    @Test func undoOfAMessageTheServerHoldsIsUncertainOffline() async throws {
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data("text".utf8)))
+        let id = try await db.enqueue(mail(), account: "a")
+        try await db.postpone(try #require(try await db.nextOperation(account: "a")), seconds: 0, accepted: true)
+        #expect(try await engine { _, _ in nil }.cancelSend(id) == .unconfirmed)
+        #expect(try await unsent().count == 1)
+        // It turns out to have gone out, and the user is told.
+        let online = engine { method, _ in method == "DELETE" ? (200, #"{"status":"too_late"}"#) : (200, #"{"status":"confirmed","targets":[]}"#) }
+        _ = try await online.step()
+        #expect(events.failures.count == 1)
+        _ = try await online.step()
+        #expect(try await queued() == 0)
+        #expect(try await unsent().isEmpty)
+    }
+
+    @Test func undoIsUncertainWhenTheAnswerToTheSendWasLost() async throws {
+        let id = try await db.enqueue(mail(), account: "a")
+        nonisolated(unsafe) var tries = 0
+        let engine = engine { _, _ in
+            tries += 1
+            return tries == 1 ? (URLError.Code.networkConnectionLost.rawValue, "") : nil
+        }
+        _ = try? await engine.step()
+        try await passTime()
+        _ = try? await engine.step()
+        #expect(tries == 2)
+        #expect(try await engine.cancelSend(id) == .unconfirmed)
+    }
+
+    @Test func aServerThatDoesNotAnswerIsOfflineAndNeverAReasonToGiveUp() async throws {
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        let engine = engine { _, _ in (URLError.Code.timedOut.rawValue, "") }
+        for _ in 0...Engine.maxAttempts {
+            try await passTime()
+            await #expect(throws: URLError.self) { try await engine.step() }
+        }
+        #expect(try await queued() == 1)
+    }
+
+    @Test func aMessageThatMayBeSentKeepsItsWarning() async throws {
+        let message = KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data())
+        try db.keep(message)
+        try await db.enqueue(mail(), account: "a")
+        let engine = engine { _, _ in (500, "{}") }
+        for _ in 0..<Engine.maxAttempts {
+            try await passTime()
+            _ = try await engine.step()
+        }
+        #expect(try await unsent().map(\.maybeSent) == [true])
+        try db.keep(message)
+        #expect(try await unsent().map(\.maybeSent) == [true])
+    }
+
+    @Test func anAnswerThatComesAfterTheUndoDoesNotHoldItUp() async throws {
+        let id = try await db.enqueue(mail(), account: "a"), before = try #require(try await db.nextOperation(account: "a"))
+        _ = try await db.cancel(id)
+        try await db.postpone(before, seconds: 60, accepted: true)
+        #expect(try await db.nextOperation(account: "a")?.nextAttemptAt == 0)
+    }
+
+    @Test func textEditedAfterAnUndoOutlivesTheOldMessage() async throws {
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data("old".utf8)))
+        _ = try await db.enqueue(mail(), account: "a")
+        let operation = try #require(try await db.nextOperation(account: "a"))
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data("new".utf8)))
+        let engine = engine { _, _ in (200, #"{"status":"confirmed","targets":[]}"#) }
+        _ = try await engine.step()
+        #expect(try await queued() == 0 && operation.change == .send)
+        #expect(try await unsent().map(\.content) == [Data("new".utf8)])
+    }
+
+    @Test func keptTextShowsAgainWhenItsAccountComesBack() async throws {
+        let account = Account(id: "a", email: "me", provider: "google", disconnected: false)
+        try db.keep(KeptMessage(id: "compose", accountId: "a", subject: "S", content: Data()))
+        try await db.enqueue(mail(), account: "a")
+        try await db.setAccounts([])
+        try await db.setAccounts([account])
+        #expect(try await unsent().count == 1)
+    }
+
+    /// Runs the engine on a clock of its own and returns when each request was made, in seconds.
+    private func requests(minutes: Double, listing: Bool = true, discovers: Bool = true, wakes: Bool = false,
+                          _ answer: @escaping StubServer.Answer) async throws -> [(at: Double, what: String)] {
+        if listing { try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanned = 0, scanId = 'b', scanPage = 'p'") } }
+        let start = Date.now
+        nonisolated(unsafe) var clock = start
+        let engine = Engine(account: "a", server: StubServer.server(host) { method, path in
+            discovers && path.hasSuffix("scopes") ? (200, #"{"scopes":[],"nextPage":null}"#) : answer(method, path)
+        }, database: db, now: { clock }, emit: events.add)
+        var made: [(Double, String)] = []
+        while clock < start + minutes * 60 {
+            let before = StubServer.requests(host).count
+            let wait = try await engine.step()
+            made += StubServer.requests(host).dropFirst(before).map { (clock.timeIntervalSince(start), String($0.split(separator: " ")[1])) }
+            // Coming to the front, a pull on the list and a finished change all wake the engine.
+            if wakes, wait > 0 { await engine.wake(check: true) }
+            clock += wakes ? min(wait, 5) : wait
+        }
+        return made
+    }
+
+    private static let noChanges = #"{"status":"page","page":{"to":{"streamId":"s","generation":"nolla","checkpoint":"c"},"changes":[],"requiredHydration":[],"roundComplete":true}}"#
+    private static let throttled = #"{"error":{"code":"throttled","message":"x","retryable":true,"retryAfterMs":15000}}"#
+
+    /// Seen on 28 December: the listing was refused while the cheap question for changes still worked.
+    @Test(arguments: [false, true]) func aRefusedListingRestsTheWholeMailbox(wakes: Bool) async throws {
+        let made = try await requests(minutes: 30, wakes: wakes) { _, path in
+            path.hasSuffix("changes") ? (200, Self.noChanges) : (429, Self.throttled)
+        }
+        let listings = made.filter { $0.what == "enumeration" }.map(\.at)
+        // After 1, 2, 4, 8 and then 15 minutes.
+        #expect(listings.count == 5)
+        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [60.0, 120, 240, 480]) { #expect(gap >= least) }
+        #expect(!made.contains { request in listings.contains { request.at > $0 && request.at < $0 + 60 } })
+    }
+
+    /// Every start of the app while the server is away or the quota is used up.
+    @Test(arguments: [(503, "<html>Bad gateway</html>", 4), (502, "", 4), (429, Self.throttled, 3),
+                      (503, #"{"error":{"code":"unavailable","message":"x","retryable":true,"retryAfterMs":1000}}"#, 9)])
+    func aServerThatRefusesEverythingIsAskedLessAndLess(status: Int, body: String, most: Int) async throws {
+        for listing in [false, true] {
+            let before = StubServer.requests(host).count
+            let made = try await requests(minutes: 5, listing: listing, discovers: false) { _, _ in (status, body) }
+            #expect((2...most).contains(made.count) && made.count == StubServer.requests(host).count - before, "\(made)")
+        }
+    }
+
+    @Test func aSearchFitsInOneMinutesShareAndWaitsDuringARest() async throws {
+        let host = host
+        let threads = (0..<Engine.searchLimit).map { t in "{\"messages\":[" + (0..<9).map { "{\"id\":\"\(t)-\($0)\"}" }.joined(separator: ",") + "]}" }.joined(separator: ",")
+        let engine = engine { _, path in
+            // The first search is two requests. Everything after it is refused.
+            StubServer.requests(host).count > 2 ? (429, #"{"error":"Too many requests","isKnownError":true}"#)
+                : path.hasSuffix("threads") ? (200, "{\"threads\":[\(threads)]}") : (200, #"{"changes":[],"unresolved":[],"bodies":[]}"#)
+        }
+        #expect(try await engine.search(SearchQuery("x"), gmail: true).count == 9 * Engine.searchLimit)
+        #expect(StubServer.requests(host) == ["GET threads", "POST hydration"])
+        #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
+        for _ in 0..<3 { await #expect(throws: MailError.self) { try await engine.search(SearchQuery("x"), gmail: true) } }
+        #expect(StubServer.requests(host).count == 3)
+    }
+
+    @Test func throttledChangesRestLongerEachTime() async throws {
+        let made = try await requests(minutes: 14, listing: false) { _, _ in (200, #"{"status":"paused","reason":"throttled","retryAfterMs":1000}"#) }
+        #expect(made.filter { $0.what == "changes" }.map { ($0.at / 60).rounded() } == [0, 1, 3, 7])
+    }
+
+    /// One new start is normal after a long time away. A server that keeps asking for one is not.
+    @Test func aListingThatKeepsStartingOverIsPutOff() async throws {
+        let made = try await requests(minutes: 30) { _, path in
+            path.hasSuffix("changes") ? (200, Self.noChanges)
+                : path.hasSuffix("bootstrap") ? (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":null}"#) : (409, #"{"status":"reset_required"}"#)
+        }
+        #expect(made.filter { $0.what == "bootstrap" }.count <= 6)
+    }
+
+    @Test func aLongListingStaysWithinItsShare() async throws {
+        nonisolated(unsafe) var pages = 0
+        let made = try await requests(minutes: 10) { _, path in
+            if path.hasSuffix("changes") { return (200, Self.noChanges) }
+            pages += 1
+            return (200, #"{"changes":[],"requiredHydration":[],"nextPage":"p\#(pages)"}"#)
+        }
+        let listings = made.filter { $0.what == "enumeration" }.map(\.at)
+        #expect(listings.count == 20)
+        for at in listings {
+            #expect(listings.count { $0 >= at && $0 < at + 60 } * Engine.pageSize * Engine.unitsPerMessage <= Engine.unitsPerMinute)
+        }
+    }
+
+    @Test func theUsersChangesGoOutDuringARest() async throws {
+        try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanned = 0, scanId = 'b', scanPage = 'p'") }
+        let engine = engine { _, path in
+            path.hasSuffix("scopes") ? (200, #"{"scopes":[],"nextPage":null}"#) : path.hasSuffix("changes") ? (200, Self.noChanges) : (429, Self.throttled)
+        }
+        while try await engine.step() == 0 {}
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        _ = try await engine.step()
+        #expect(StubServer.requests(host).last?.hasPrefix("PUT") == true)
+    }
+
+    @Test func anEmptyAccountListErasesNothing() async throws {
+        try await db.enqueue(mail(), account: "a")
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        let service = MailService(server: StubServer.server(host) { _, _ in (200, #"{"emailAccounts":[]}"#) }, database: db)
+        try await service.refreshAccounts()
+        #expect(try await queued() == 2)
+        #expect(try await db.waiting() == (2, 1))
+    }
+
+    @Test func undoOnline() async throws {
+        let id = try await db.enqueue(mail(), account: "a")
+        #expect(try await engine { _, _ in (200, #"{"status":"cancelled"}"#) }.cancelSend(id) == .cancelled)
+        #expect(try await queued() == 0)
+        #expect(try await engine { _, _ in (200, #"{"status":"cancelled"}"#) }.cancelSend(id) == .tooLate)
+    }
+}
