@@ -82,7 +82,8 @@ final class WindowModel {
         return new
     }
     @ObservationIgnored private var made: AssistantModel?
-    @ObservationIgnored private var stopped = false
+    /// Observed, so that a window that is shown again takes its new assistant and not the one it was drawn with.
+    private var stopped = false
     /// Translated conversations. They show the translation until it is removed.
     private(set) var translations: [ThreadID: Translation] = [:]
     var sender: SenderPrompt?

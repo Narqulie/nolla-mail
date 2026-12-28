@@ -164,7 +164,12 @@ struct ChangesResult: Decodable {
 }
 
 struct HydrationResult: Decodable {
-    struct Unresolved: Decodable { var key: MessageKey }
+    struct Unresolved: Decodable {
+        var key: MessageKey
+        var reason: String
+        /// Any other reason says nothing about whether the message is still there.
+        var isGone: Bool { reason == "not_found" }
+    }
     var changes: [ProviderChange]
     var bodies: [BodyObservation]
     var unresolved: [Unresolved]

@@ -155,9 +155,9 @@ public final class MailService: Sendable {
     // MARK: Reading
 
     public func loadBody(_ message: Message) async throws {
-        guard let missing = try await engines.all[message.accountId]?.loadBodies([message.id]), missing.isEmpty else {
-            throw MailError.server("This message is no longer in the mailbox.")
-        }
+        guard let engine = await engines.all[message.accountId] else { throw MailError.server("This mailbox is not connected.") }
+        guard let missing = try await engine.loadBodies([message.id]).first else { return }
+        throw missing.isGone ? MailError.server("This message is no longer in the mailbox.") : .noVerdict("The server could not load this message. Try again later.")
     }
 
     public func completeThread(_ id: ThreadID) async throws {

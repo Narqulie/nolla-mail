@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import Testing
 @testable import Nolla
 @testable import NollaCore
@@ -118,6 +119,16 @@ import Testing
         }
         for _ in 0..<50 where closed != nil { try await Task.sleep(for: .milliseconds(20)) }
         #expect(closed == nil)
+    }
+
+    /// The view was drawn with an assistant that is gone. It has to hear that there is another one.
+    @Test func aWindowShownAgainTakesItsNewAssistant() {
+        let window = WindowModel(app: app), told = OSAllocatedUnfairLock(initialState: false)
+        window.stop()
+        let old = withObservationTracking { window.assistant } onChange: { told.withLock { $0 = true } }
+        window.start()
+        #expect(told.withLock { $0 } && window.assistant !== old && window.assistant === window.assistant)
+        window.stop()
     }
 
     @Test func aClosedWindowStopsFollowingTheMail() async throws {

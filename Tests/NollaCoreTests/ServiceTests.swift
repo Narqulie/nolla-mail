@@ -55,14 +55,14 @@ import Testing
         #expect(sent["messageHtml"].string?.lowercased().contains(at(answers)) == true)
     }
 
-    @Test func aMessageTheServerNoLongerHasIsAnError() async throws {
-        let service = try await service { _, _ in (200, #"{"changes":[],"bodies":[],"unresolved":[{"key":{"accountId":"a","messageId":"m"},"reason":"not_found"}]}"#) }
+    @Test(arguments: ["not_found", "throttled"]) func aMessageTheServerDoesNotGiveIsAnError(reason: String) async throws {
+        let service = try await service { _, _ in (200, #"{"changes":[],"bodies":[],"unresolved":[{"key":{"accountId":"a","messageId":"m"},"reason":"\#(reason)"}]}"#) }
         try await db.pool.write { [db] in
             _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(#"{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"t"},"fields":{}}"#.utf8))],
                              bodies: [], account: "a", in: $0)
         }
         let message = try #require(try await db.messages(in: ThreadID(accountId: "a", threadId: "t")).first)
-        await #expect(throws: MailError.self) { try await service.loadBody(message) }
+        await #expect { try await service.loadBody(message) } throws: { $0.localizedDescription.contains("no longer in the mailbox") == (reason == "not_found") }
     }
 
     @Test(arguments: [2, 14]) func aSearchSaysWhetherThereCanBeMore(found: Int) async throws {

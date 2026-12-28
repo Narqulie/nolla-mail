@@ -427,7 +427,7 @@ private final class Events: @unchecked Sendable {
         @Sendable func patch(_ id: String, _ role: String) -> String {
             #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(MailDatabase.nowMs),"roles":["\#(role)"]}}"#
         }
-        let known = (1...6).map { patch("gone\($0)", $0 % 2 == 0 ? "trash" : "spam") } + [patch("kept", "trash"), patch("odd", "spam"), patch("mail", "inbox")]
+        let known = (1...6).map { patch("gone\($0)", $0 % 2 == 0 ? "trash" : "spam") } + [patch("kept", "trash"), patch("odd", "spam"), patch("busy", "trash"), patch("mail", "inbox")]
         try await db.pool.write { [db] in
             try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data("[\(known.joined(separator: ","))]".utf8)), bodies: [], account: "a", in: $0)
             try $0.execute(sql: "UPDATE message SET syncedAt = 1; UPDATE stream SET kind = 'account', scanned = 1, scanStarted = 1000")
@@ -437,13 +437,15 @@ private final class Events: @unchecked Sendable {
             guard path.hasSuffix("hydration") else { return (200, Self.noChanges) }
             let asked = StubServer.body["keys"].array.compactMap { $0["messageId"].string }
             let gone = asked.filter { $0.hasPrefix("gone") }.map { #"{"key":{"accountId":"a","messageId":"\#($0)"},"reason":"not_found"}"# }
+            // A later version may have other reasons than this one.
+            let busy = asked.contains("busy") ? [#"{"key":{"accountId":"a","messageId":"busy"},"reason":"throttled"}"#] : []
             // The server passes over a message it cannot read, without a word.
-            return (200, #"{"changes":[\#(asked.contains("kept") ? patch("kept", "trash") : "")],"bodies":[],"unresolved":[\#(gone.joined(separator: ","))]}"#)
+            return (200, #"{"changes":[\#(asked.contains("kept") ? patch("kept", "trash") : "")],"bodies":[],"unresolved":[\#((gone + busy).joined(separator: ","))]}"#)
         }
         for _ in 0..<12 { _ = try await engine.step() }
-        #expect(try await db.pool.read { try String.fetchSet($0, sql: "SELECT id FROM message") } == ["kept", "odd", "mail"])
+        #expect(try await db.pool.read { try String.fetchSet($0, sql: "SELECT id FROM message") } == ["kept", "odd", "busy", "mail"])
         let asked = StubServer.sent(host, to: "POST hydration").flatMap { $0["keys"].array.compactMap { $0["messageId"].string } }
-        #expect(asked.count == 8 && Set(asked).count == 8 && !asked.contains("mail"))
+        #expect(asked.count == 9 && Set(asked).count == 9 && !asked.contains("mail"))
         #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
     }
 

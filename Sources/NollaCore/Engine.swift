@@ -364,10 +364,11 @@ public actor Engine {
         let result: HydrationResult = try await mail("hydration", units: ids.count * 2 * Self.unitsPerMessage, [
             "session": session, "purpose": "metadata", "keys": ids.map { ["accountId": id, "messageId": $0] },
         ])
-        let gone = Set(result.unresolved.map(\.key.messageId))
+        let gone = Set(result.unresolved.filter(\.isGone).map(\.key.messageId))
         try await database.pool.write { db in
             try database.apply(result.changes, bodies: [], account: id, in: db)
             for key in ids {
+                // Without a verdict it stays, and is asked for again after the next listing.
                 if gone.contains(key) { try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND id = ?", arguments: [id, key]) } else {
                     try db.execute(sql: "UPDATE message SET syncedAt = ? WHERE accountId = ? AND id = ?", arguments: [MailDatabase.nowMs, id, key])
                 }
@@ -376,10 +377,10 @@ public actor Engine {
         return true
     }
 
-    /// Fetches bodies for the reader or the backlog, and returns the ids of messages the server does not have.
+    /// Fetches bodies for the reader or the backlog, and returns the messages the server gave none for.
     /// Only bodies are kept: the metadata that comes along may be older than what a parallel step has already saved.
     @discardableResult
-    func loadBodies(_ ids: [String]) async throws -> [String] {
+    func loadBodies(_ ids: [String]) async throws -> [HydrationResult.Unresolved] {
         let result: HydrationResult = try await mail("hydration", units: ids.count * Self.unitsPerMessage, [
             "session": session, "purpose": "body", "keys": ids.map { ["accountId": account, "messageId": $0] },
         ])
@@ -391,7 +392,7 @@ public actor Engine {
                                arguments: [id, key])
             }
         }
-        return result.unresolved.map(\.key.messageId)
+        return result.unresolved
     }
 
     /// Completes a conversation with messages older than the local copy reaches.
