@@ -152,7 +152,8 @@ final class ComposeModel {
 
     func isEditing(_ request: ComposeRequest) -> Bool {
         guard !closed, request.kind == .draft, let message = request.message else { return false }
-        return message.accountId == accountId && draftMessageIds.contains(message.id)
+        // While it loads, only the request tells which draft it is.
+        return message.accountId == accountId && (draftMessageIds.contains(message.id) || (!ready && self.request.message?.id == message.id))
     }
 
     // MARK: Opening
@@ -300,7 +301,8 @@ final class ComposeModel {
         func emails(_ list: String) -> Set<String> { Set(Address.list(list).map { Address($0).email.lowercased() }) }
         replyAddress = Task {
             guard let target = try? await service.replyRecipient(of: message), emails(target) != emails(sender), to.contains(sender) else { return }
-            let untouched = !dirty
+            // A save or a file has made a draft, and that has the old address.
+            let untouched = !dirty && lastSave == nil
             to = to.replacingOccurrences(of: sender, with: target)
             if cc == others { cc = copies(of: message, besides: target) }
             guard untouched else { return }
@@ -623,7 +625,10 @@ final class ComposeModel {
             try await Task.sleep(for: patience)
             replyAddress?.cancel()
         }
+        if replyAddress != nil { note = "Checking where replies go" }
         await replyAddress?.value
+        replyAddress = nil
+        note = ""
         limit.cancel()
         guard to == known else { return fail("The sender wants replies at \(to). Check the address, and send again.") }
         let all = Address.list(to) + Address.list(cc) + Address.list(bcc)

@@ -259,10 +259,33 @@ private final class DraftServer: @unchecked Sendable {
         #expect(ComposeRequest(accountId: "a", mailto: try #require(URL(string: "mailto:a@x"))).to == "a@x")
     }
 
+    /// The address comes when the first save is done. The draft must get it too. With nothing written there is no draft to change.
+    @Test(arguments: [false, true]) func aLateReplyAddressReachesTheDraft(writes: Bool) async throws {
+        let answer = DispatchSemaphore(value: 0)
+        let app = try await app { [draftSaved] method, path in
+            guard path.hasSuffix("/api/threads/t") else { return draftSaved(method, path) }
+            answer.wait()
+            return (200, #"{"thread":{"messages":[{"id":"m","headers":{"reply-to":"\#(at("list"))"}}]}}"#)
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
+        if writes {
+            model.text = NSAttributedString(string: "A line", attributes: RichText.base)
+            try await model.save()
+        }
+        answer.signal()
+        for _ in 0..<100 where model.to != at("list") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.to == at("list"))
+        model.close(saving: true)
+        try await Task.sleep(for: .milliseconds(300))
+        let stored = (StubServer.sent(host, to: "POST drafts") + StubServer.sent(host, to: "PUT d1")).compactMap { $0["content"]["to"].string }
+        #expect(stored.last == (writes ? at("list") : nil))
+        #expect(try await unsent().isEmpty)
+    }
+
     /// On a bad connection the sender's own address has to do, as it does without one.
     @Test func sendDoesNotWaitLongForTheReplyAddress() async throws {
         let answer = DispatchSemaphore(value: 0)
-        defer { answer.signal() }
         let app = try await app { _, path in
             if path.hasSuffix("/api/threads/t") { answer.wait() }
             return (404, "{}")
@@ -270,7 +293,14 @@ private final class DraftServer: @unchecked Sendable {
         let model = ComposeModel(app: app)
         model.patience = .milliseconds(100)
         await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
-        #expect(await model.send() && model.to == at("friend"))
+        var sent: Bool?
+        let sending = Task { sent = await model.send() }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(model.note == "Checking where replies go")
+        for _ in 0..<100 where sent == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(sent == true && model.to == at("friend"))
+        answer.signal()
+        await sending.value
     }
 
     @Test func theSameReplyAddressInAnotherFormChangesNothing() async throws {
@@ -342,15 +372,21 @@ private final class DraftServer: @unchecked Sendable {
         var opened = 0, shown = 0
         app.showComposer = { _ in opened += 1 }
         let request = ComposeRequest(kind: .draft, message: try await message()), model = ComposeModel(app: app)
-        await model.open(request)
         model.bringForward = { shown += 1 }
         app.composing.append(model)
-        app.openComposer(ComposeRequest(kind: .draft, message: try #require(request.message)))
+        // A double click asks twice before the draft has loaded.
+        let loading = Task { await model.open(request) }
+        await Task.yield()
+        #expect(!model.ready)
+        app.openComposer(request)
         #expect(opened == 0 && shown == 1)
+        await loading.value
+        app.openComposer(ComposeRequest(kind: .draft, message: try #require(request.message)))
+        #expect(opened == 0 && shown == 2)
         // Its window is gone, though the last save may still run.
         model.close(saving: true)
         app.openComposer(request)
-        #expect(opened == 1 && shown == 1)
+        #expect(opened == 1 && shown == 2)
     }
 
     /// The editor knows only simple styles, so a signature must not pass through it.

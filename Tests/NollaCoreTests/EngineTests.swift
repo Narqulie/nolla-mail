@@ -32,23 +32,25 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!, host = url.host!, method = request.httpMethod!
+        let body = request.httpBodyStream.map(Self.read)
         let answer = Self.lock.withLock {
             Self.log[host, default: []].append("\(method) \(url.lastPathComponent)")
-            let body = request.httpBodyStream.map(Self.read)
             if let body { Self.bodies[host, default: []].append(("\(method) \(url.lastPathComponent)", body)) }
-            Thread.current.threadDictionary["account"] = request.value(forHTTPHeaderField: "X-Email-Account-ID")
-            Thread.current.threadDictionary["query"] = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
-            Thread.current.threadDictionary["body"] = body.flatMap { try? JSONDecoder().decode(JSON.self, from: $0) }
             return Self.answers[host]
         }
-        let (status, body) = answer?(method, url.path) ?? (URLError.Code.notConnectedToInternet.rawValue, "")
-        guard status >= 0 else {
-            client!.urlProtocol(self, didFailWithError: URLError(URLError.Code(rawValue: status)))
-            return
+        // On a thread of its own, so that a slow answer holds up nothing else.
+        nonisolated(unsafe) let load = self
+        Thread.detachNewThread {
+            Thread.current.threadDictionary["account"] = load.request.value(forHTTPHeaderField: "X-Email-Account-ID")
+            Thread.current.threadDictionary["query"] = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
+            Thread.current.threadDictionary["body"] = body.flatMap { try? JSONDecoder().decode(JSON.self, from: $0) }
+            let (status, text) = answer?(method, url.path) ?? (URLError.Code.notConnectedToInternet.rawValue, "")
+            guard let client = load.client else { return }
+            guard status >= 0 else { return client.urlProtocol(load, didFailWithError: URLError(URLError.Code(rawValue: status))) }
+            client.urlProtocol(load, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(load, didLoad: Data(text.utf8))
+            client.urlProtocolDidFinishLoading(load)
         }
-        client!.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client!.urlProtocol(self, didLoad: Data(body.utf8))
-        client!.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
 
