@@ -173,6 +173,9 @@ public final class MailDatabase: Sendable {
                     contentId TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (messageId, contentId));
                 """)
         }
+        migrator.registerMigration("v4") { db in
+            try db.execute(sql: "ALTER TABLE account ADD COLUMN identity TEXT")
+        }
         return migrator
     }
 
@@ -315,6 +318,15 @@ public final class MailDatabase: Sendable {
 
     func setPreferences(_ preferences: InboxPreferences, account: String) async throws {
         try await set("preferences", try Self.encode(preferences), account: account)
+    }
+
+    func setIdentity(_ identity: Identity, account: String) async throws {
+        try await set("identity", try Self.encode(identity), account: account)
+    }
+
+    /// Who the user can write as, as the server last said.
+    public func identity(account: String) async throws -> Identity? {
+        try await pool.read { try String.fetchOne($0, sql: "SELECT identity FROM account WHERE id = ?", arguments: [account]) }.map { try Self.decode($0) }
     }
 
     /// Mail from one sender that is still in the inbox.

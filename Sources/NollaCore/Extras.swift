@@ -2,7 +2,7 @@ import Foundation
 
 // The calls behind sender actions, scheduled mail, tabs, labels and invitations.
 
-public struct Signature: Decodable, Hashable, Sendable, Identifiable {
+public struct Signature: Codable, Hashable, Sendable, Identifiable {
     public var id, name, signatureHtml: String
 }
 
@@ -17,6 +17,14 @@ public struct SendAs: Codable, Hashable, Sendable {
         let safe = name.filter { !"\"\\\r\n".contains($0) }
         return "\"\(safe)\" <\(email)>"
     }
+}
+
+/// Who the user can write as: addresses and signatures. The last ones are kept, so a message can be started without the server.
+public struct Identity: Codable, Sendable, Equatable {
+    public var addresses: [SendAs]
+    /// The default signature, empty when there is none.
+    public var signature: String
+    public var signatures: [Signature]
 }
 
 public struct ScheduledMail: Decodable, Hashable, Sendable, Identifiable {
@@ -126,17 +134,16 @@ extension MailService {
 
     // MARK: Writing
 
-    /// The default signature, when there is one, comes first.
-    public func signatures(account: String) async throws -> (standard: String, all: [Signature]) {
-        struct Answer: Decodable { var signatureHtml: String?; var signatures: [Signature]? }
-        let answer: Answer = try await server.get("/api/user/signature", account: account)
-        return (answer.signatureHtml ?? "", answer.signatures ?? [])
-    }
-
-    public func sendAsAddresses(account: String) async throws -> [SendAs] {
-        struct Answer: Decodable { var addresses: [SendAs] }
-        let answer: Answer = try await server.get("/api/user/send-as", account: account)
-        return answer.addresses
+    /// Asks the server who the user can write as, and keeps the answer.
+    @discardableResult
+    public func refreshIdentity(account: String) async throws -> Identity {
+        struct Signed: Decodable { var signatureHtml: String?; var signatures: [Signature]? }
+        struct Addresses: Decodable { var addresses: [SendAs] }
+        async let signed: Signed = server.get("/api/user/signature", account: account)
+        async let known: Addresses = server.get("/api/user/send-as", account: account)
+        let identity = try await Identity(addresses: known.addresses, signature: signed.signatureHtml ?? "", signatures: signed.signatures ?? [])
+        try await database.setIdentity(identity, account: account)
+        return identity
     }
 
     // MARK: Tabs, labels, folders

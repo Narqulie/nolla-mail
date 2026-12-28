@@ -159,9 +159,9 @@ struct LocalStackTests {
     private func checkExtras(_ service: MailService, account: String) async throws {
         let db = service.database, tag = String(UUID().uuidString.prefix(8))
         let account_ = Account(id: account, email: "", provider: "google", disconnected: false)
-        let aliases = try await service.sendAsAddresses(account: account)
-        #expect(aliases.contains { $0.isDefault })
-        _ = try await service.signatures(account: account)
+        let identity = try await service.refreshIdentity(account: account)
+        #expect(identity.addresses.contains { $0.isDefault })
+        #expect(try await db.identity(account: account) == identity)
 
         // An image in the text survives a save, a second save and the send.
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!

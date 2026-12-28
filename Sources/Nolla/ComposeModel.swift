@@ -83,6 +83,8 @@ final class ComposeModel {
     @ObservationIgnored private var draftId: String?
     @ObservationIgnored private var draftMessageIds: Set<String> = []
     @ObservationIgnored private var dirty = false
+    /// The mail came to an address that may be the user's, and nobody could say.
+    @ObservationIgnored private var mayBeWrongSender = false
     @ObservationIgnored private var standardSignature = ""
     @ObservationIgnored private var saveTimer: Task<Void, Never>?
     /// Saves run one after another, so an older text never lands on top of a newer one.
@@ -173,14 +175,14 @@ final class ComposeModel {
     private func loadIdentity(preferring recipients: [String]) async {
         guard let service = app.service else { return }
         let account = accountId
-        async let addresses = service.sendAsAddresses(account: account)
-        async let signed = service.signatures(account: account)
-        let (loaded, signatures) = (try? await addresses, try? await signed)
+        var identity = (try? await service.database.identity(account: account)) ?? nil
+        if identity == nil { identity = try? await service.refreshIdentity(account: account) }
         guard account == accountId else { return }
-        aliases = loaded ?? []
-        (standardSignature, self.signatures) = (signatures?.standard ?? "", signatures?.all ?? [])
-        let addressed = Set(recipients.map { Address($0).email.lowercased() })
+        aliases = identity?.addresses ?? []
+        (standardSignature, signatures) = (identity?.signature ?? "", identity?.signatures ?? [])
+        let addressed = Set(recipients.map { Address($0).email.lowercased() }).subtracting([""])
         alias = aliases.first { addressed.contains($0.email.lowercased()) } ?? aliases.first(where: \.isDefault)
+        mayBeWrongSender = identity == nil && !addressed.isEmpty && !addressed.contains(sender.email.lowercased())
         if request.kind != .draft { useSignature() }
     }
 
@@ -473,6 +475,10 @@ final class ComposeModel {
         let all = Address.list(to) + Address.list(cc) + Address.list(bcc)
         guard !all.isEmpty else { return fail("Add a recipient first.") }
         if let wrong = all.first(where: { !Address.isValid($0) }) { return fail("“\(wrong)” is not a complete email address.") }
+        if !despiteWarning, mayBeWrongSender {
+            warning = "Your other addresses could not be loaded, so this goes out from \(sender.email)."
+            return false
+        }
         if !despiteWarning, let found = SendWarning.find(in: subject + "\n" + text.string, hasFiles: !attached.isEmpty) {
             warning = found
             return false

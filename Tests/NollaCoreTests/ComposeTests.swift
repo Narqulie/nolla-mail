@@ -91,6 +91,31 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(mail["providerDraftId"].string == nil)
     }
 
+    private nonisolated static let addresses = #"{"addresses":[{"email":"\#(at("main"))","isDefault":true},{"email":"\#(at("alias"))","isDefault":false}]}"#
+
+    /// Mail to an alias is answered from it, also when the server cannot be asked at that moment.
+    @Test func aReplyLeavesFromTheAliasTheMailCameTo() async throws {
+        nonisolated(unsafe) var away = false
+        let app = try await app { _, path in
+            away ? nil : path.hasSuffix("send-as") ? (200, Self.addresses) : path.hasSuffix("signature") ? (200, #"{"signatureHtml":"<p>Signed</p>"}"#) : (404, "{}")
+        }
+        let mail = try await message(from: at("friend"), to: at("alias"), draft: false)
+        for _ in 0..<2 {
+            let model = ComposeModel(app: app)
+            await model.open(ComposeRequest(kind: .reply, message: mail))
+            #expect(model.sender.email == at("alias") && model.signature == "<p>Signed</p>")
+            away = true
+        }
+    }
+
+    @Test func aReplyThatMayLeaveFromTheWrongAddressAsksFirst() async throws {
+        let app = try await app { _, _ in nil }, model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), to: at("alias"), draft: false)))
+        #expect(await !model.send())
+        #expect(model.warning?.contains("address") == true)
+        #expect(await model.send(despiteWarning: true))
+    }
+
     /// The answer to the first try is lost. The server takes a second one with the same id for the same job.
     @Test func sendingLaterTwiceIsOneJob() async throws {
         nonisolated(unsafe) var tries = 0
@@ -333,12 +358,12 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(two.edited.contains(call.id) == inEditor)
     }
 
-    private func message(from sender: String = "me", draft: Bool = true) async throws -> Message {
+    private func message(from sender: String = "me", to recipient: String = "", draft: Bool = true) async throws -> Message {
         try await db.pool.write { db in
             try db.execute(sql: """
                 INSERT INTO message (accountId, id, threadId, receivedAt, subject, preview, sender, recipients, cc, bcc, read, starred, inbox, sent, draft, trash,
-                    spam, hasAttachments, hidden, confirmed, syncedAt) VALUES ('a', 'm', 't', 1, 'S', '', ?, '[]', '[]', '[]', 1, 0, 0, 0, ?, 0, 0, 0, 0, ?, 1)
-                """, arguments: [sender, draft, MailDatabase.encode(MessageFields())])
+                    spam, hasAttachments, hidden, confirmed, syncedAt) VALUES ('a', 'm', 't', 1, 'S', '', ?, ?, '[]', '[]', 1, 0, 0, 0, ?, 0, 0, 0, 0, ?, 1)
+                """, arguments: [sender, MailDatabase.encode([recipient].filter { !$0.isEmpty }), draft, MailDatabase.encode(MessageFields())])
             return try Message.fetchOne(db, sql: "SELECT * FROM message")!
         }
     }

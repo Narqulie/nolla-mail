@@ -57,7 +57,7 @@ public final class MailService: Sendable {
         await engines.set(all)
     }
 
-    /// Labels and tabs. A failure keeps the ones from last time.
+    /// Labels, tabs, addresses and signatures. A failure keeps the ones from last time.
     public func refreshSettings() async {
         for id in await engines.all.keys {
             if let settings: MailSettings = try? await server.get("/api/mail/settings", account: id) {
@@ -68,6 +68,7 @@ public final class MailService: Sendable {
             if let labels: LabelsResponse = try? await server.get("/api/labels", account: id) {
                 try? await database.setLabels(labels.labels, account: id)
             }
+            _ = try? await refreshIdentity(account: id)
         }
     }
 
