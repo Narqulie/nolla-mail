@@ -37,7 +37,9 @@ enum Preview {
 
     /// The name comes from the sender: it must not reach outside the folder it is saved in.
     static func safeName(_ name: String) -> String {
-        let safe = name.replacing(/[\/:\x00-\x1F]/, with: "-").trimmingCharacters(in: ["."])
+        // Characters nobody sees can turn a name around, so that "fdp.app" reads as "ppa.pdf".
+        let seen = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+        let safe = seen.replacing(/[\/:\x00-\x1F]/, with: "-").trimmingCharacters(in: ["."])
         return safe.isEmpty ? "attachment" : safe
     }
 

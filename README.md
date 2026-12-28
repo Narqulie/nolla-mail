@@ -12,7 +12,7 @@ It is an independent project, not made or supported by Inbox Zero Inc.
 
 ## What it does
 
-- **Reads offline.** The last year of mail is kept on your Mac. Searches and conversations fetch older mail from the server.
+- **Reads offline.** Nolla fetches the last year of mail and keeps it on your Mac, also when it grows older. Searches and conversations fetch older mail from the server.
 - **Finds it.** Search takes Gmail's operators, such as `from:`, `label:`, `larger:5M` and `newer_than:7d`, or a form. With Gmail the server also searches the whole mailbox and adds the 14 newest conversations it finds.
 - **Shows your tabs.** The split inbox tabs you set up in Inbox Zero appear above the list. With several accounts, tabs of the same name are joined in All Accounts. Make, change and reorder them in the app, and fold low-priority tabs or repeated senders into one row.
 - **Acts at once.** Archive, trash, star, label, move, snooze and spam show immediately, go to the server in the background, and can be undone. Changes made offline are sent when you are back.

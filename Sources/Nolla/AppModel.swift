@@ -292,6 +292,7 @@ final class AppModel {
 
     func show(_ new: Toast, seconds: Double = 8) {
         toast = new
+        AccessibilityNotification.Announcement(new.text).post()
         toastTask?.cancel()
         toastTask = Task {
             try? await Task.sleep(for: .seconds(seconds))

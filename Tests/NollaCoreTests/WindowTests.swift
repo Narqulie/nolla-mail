@@ -101,6 +101,11 @@ import Testing
         #expect(app.toast == nil)
     }
 
+    @Test func aFileNameShowsItsRealEnding() {
+        #expect(Preview.safeName("lasku\u{202E}fdp.app") == "laskufdp.app")
+        #expect(Preview.safeName("../kesä 1:2.pdf") == "-kesä 1-2.pdf")
+    }
+
     @Test func aClosedWindowStopsFollowingTheMail() async throws {
         try await add("1", thread: "t1")
         let window = try await window(select: "t1")

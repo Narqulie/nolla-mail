@@ -60,7 +60,7 @@ public enum RichText {
     public static var font: PlatformFont { .systemFont(ofSize: 14) }
     public static var color: PlatformColor { .textColor }
     #else
-    public static var font: PlatformFont { .systemFont(ofSize: 17) }
+    public static var font: PlatformFont { .preferredFont(forTextStyle: .body) }
     public static var color: PlatformColor { .label }
     #endif
 

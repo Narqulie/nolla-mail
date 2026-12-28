@@ -78,6 +78,24 @@ struct MessageView: View {
     @State private var showSender = false
     @State private var showRules = false
 
+    @State private var pages = Pages()
+
+    /// What a message looks like. Large mail takes long to go through, and a view is drawn many times.
+    private final class Pages {
+        struct Key: Equatable { var content: NollaCore.Body, translation: String?, images, quote: Bool }
+        struct Page { var html: String, isRemote, hasQuote: Bool }
+        private var last: (key: Key, page: Page)?
+
+        func page(_ key: Key) -> Page {
+            if let last, last.key == key { return last.page }
+            let html = key.content.html ?? "", translation = key.translation
+            let page = Page(html: HTML.document(html: translation == nil ? html : nil, text: translation ?? key.content.text, remoteContent: key.images, showQuote: key.quote),
+                            isRemote: HTML.hasRemoteContent(html), hasQuote: HTML.hasQuote(html))
+            last = (key, page)
+            return page
+        }
+    }
+
     private var sender: Address { Address(message.sender) }
 
     var body: some View {
@@ -167,7 +185,8 @@ struct MessageView: View {
                 }
             }
             let images = showImages || app.allowsImages(from: message.sender)
-            if translation == nil, !images, HTML.hasRemoteContent(html) {
+            let page = pages.page(.init(content: content, translation: translation, images: images, quote: showQuote || isFirst))
+            if translation == nil, !images, page.isRemote {
                 HStack {
                     Label("Remote images are not loaded.", systemImage: "eye.slash").foregroundStyle(.secondary)
                     Spacer()
@@ -176,13 +195,12 @@ struct MessageView: View {
                 }
                 .font(.callout).controlSize(.small)
             }
-            MailWebView(html: HTML.document(html: translation == nil ? content.html : nil, text: translation ?? content.text, remoteContent: images, showQuote: showQuote || isFirst),
-                        height: $height, inline: { await inline($0, in: content) }) { link in
+            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }) { link in
                 app.openComposer(ComposeRequest(accountId: message.accountId, mailto: link))
             }
             .frame(height: height)
             .clipShape(.rect(cornerRadius: 10))
-            if translation == nil, !isFirst, HTML.hasQuote(html) {
+            if translation == nil, !isFirst, page.hasQuote {
                 Button(showQuote ? "Hide Quoted Text" : "Show Quoted Text", systemImage: "ellipsis") { showQuote.toggle() }
                     .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule)
                     .help(showQuote ? "Hide quoted text" : "Show quoted text")

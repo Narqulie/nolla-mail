@@ -85,7 +85,7 @@ struct MailWebView {
 
         private var pageHeight = 0.0
         private func resize() {
-            let height = min(pageHeight * scale, 30_000)
+            let height = min(pageHeight * scale, 200_000)
             if height > 0, abs(parent.height - height) > 0.5 { parent.height = height }
         }
 

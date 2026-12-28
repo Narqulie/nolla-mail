@@ -329,12 +329,19 @@ final class WindowModel {
         }
     }
 
+    private static let longest = 1100
+    /// Why the list ends where it does, when there may be more mail.
+    var endNote: String? {
+        if threads.count >= limit, limit >= Self.longest { return "These are the \(Self.longest) newest. Search finds older mail." }
+        return isSearching && search == nil && !threads.isEmpty ? "Of the older mail, only the newest matches are here." : nil
+    }
+
     /// The window is closed. Left alone, its tasks would go on following the database.
     func stop() { for task in [listTask, countTask, searchTask, readTask] { task?.cancel() } }
 
     func loadMore() {
         // Bundles can fold a long list into few rows, which would otherwise load it to its end.
-        guard threads.count >= limit, limit < 1000 else { return }
+        guard threads.count >= limit, limit < Self.longest else { return }
         limit += 200
         observe()
     }

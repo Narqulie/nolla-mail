@@ -161,6 +161,7 @@ private struct PhoneList: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if model.selecting { Button("Done", systemImage: "checkmark") { stopEditing() } } else {
                     Menu("More", systemImage: "ellipsis") {
+                        UndoButton()
                         Button("Select", systemImage: "checkmark.circle") { withAnimation { model.selecting = true } }
                         Button("Search Options…", systemImage: "slider.horizontal.3") { model.searchOptionsOpen = true }
                         Toggle("Bundle Low-Priority Mail", isOn: Binding { model.bundlesTabs } set: { model.setBundling($0, key: AppModel.bundleKey) })
@@ -215,6 +216,15 @@ private struct PhoneList: View {
     }
 }
 
+/// The Mac has this in its Edit menu. The notice with the same button is gone after a few seconds.
+private struct UndoButton: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if let title = app.undoTitle { Button(title, systemImage: "arrow.uturn.backward") { app.undo() } }
+    }
+}
+
 private struct PhoneThread: View {
     let model: WindowModel
     /// Stays while the screen slides away, when nothing is open any more.
@@ -239,6 +249,7 @@ private struct PhoneThread: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
+                    Section { UndoButton() }
                     ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, leavesInbox == .archive ? .moveToInbox : .archive, .spam],
                              [.unsubscribe, .autoArchive], [.translate, .print]], id: \.self) { group in
                         Section { ForEach(group, id: \.self) { button($0) } }

@@ -377,6 +377,11 @@ private struct PendingCard: View {
                     if job.status == "RUNNING" { ProgressView().controlSize(.small) }
                     Text("\(job.actedCount) done" + (job.failedCount > 0 ? ", \(job.failedCount) failed" : "") + (job.error.map { ". \($0)" } ?? "")).foregroundStyle(.secondary)
                 }.font(.callout)
+            } else if jobId != nil {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for word from the server").foregroundStyle(.secondary)
+                }.font(.callout)
             } else { Label(isMail ? "Sent" : "Done", systemImage: "checkmark").font(.callout).foregroundStyle(.secondary) }
         } else {
             HStack {

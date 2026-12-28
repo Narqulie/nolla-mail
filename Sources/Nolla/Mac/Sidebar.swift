@@ -46,7 +46,7 @@ struct Sidebar: View {
             Text(model.accounts.count > 1 ? "It is made in \(model.accounts[0].account.email). Open another account to make it there." : "Use a slash to put it under another label.")
         }
         .safeAreaBar(edge: .top) { if app.accounts.count > 1 { accountMenu } }
-        .safeAreaInset(edge: .bottom) { statusLine }
+        .safeAreaBar(edge: .bottom) { statusLine }
     }
 
     private var tint: ListItemTint? { theme.scheme.colors(mode).map { .fixed($0.accent) } }

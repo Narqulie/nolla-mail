@@ -27,7 +27,7 @@ struct ThreadList: View {
                     }
                 }
                 // Reaching this means the end of the list is on screen.
-                Color.clear.frame(height: 1).listRowSeparator(.hidden).washedRow().selectionDisabled().id(model.threads.count).onAppear { model.loadMore() }
+                Text(model.endNote ?? "").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 1).listRowSeparator(.hidden).washedRow().selectionDisabled().id(model.threads.count).onAppear { model.loadMore() }
             }
             .listStyle(.inset).washed()
             .contextMenu(forSelectionType: ThreadID.self) { ids in
@@ -203,16 +203,17 @@ struct TabStrip: View {
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             // One piece of glass for the whole strip. It slides to the open tab.
                             .background { if open { Capsule().fill(.clear).pane(.capsule, glass: true).matchedGeometryEffect(id: "open", in: glass) } }
-                            .contentShape(.capsule)
+                            // The strip takes a tap over its whole height.
+                            .padding(.vertical, 7).contentShape(.rect)
                         }
                         .buttonStyle(.plain).id(name)
                         .accessibilityAddTraits(open ? .isSelected : [])
                         .contextMenu { menu(name) }
                     }
                     Button("New Tab", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).padding(6).help("New Tab")
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect).help("New Tab")
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
+                .padding(.horizontal, 10)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.openTab)
             }
             .scrollIndicators(.never)

@@ -66,9 +66,10 @@ public enum HTML {
     static func withoutInlineImages(_ html: String) -> String { filter(html) { $0.contains(/(?i)\ssrc\s*=\s*["']?cid:/) ? "" : nil } }
 
     #if os(macOS)
-    private static let textSize = 14
+    private static func font(forPrint: Bool) -> String { "14px -apple-system, sans-serif" }
     #else
-    private static let textSize = 17
+    /// Follows the text size chosen in iOS, except on paper.
+    private static func font(forPrint: Bool) -> String { forPrint ? "17px -apple-system, sans-serif" : "-apple-system-body" }
     #endif
 
     /// The page the reader shows for one message.
@@ -92,7 +93,7 @@ public enum HTML {
             <style>
             :root { color-scheme: \(plain ? "light dark" : "light"); }
             html { overflow-y: \(forPrint ? "visible" : "hidden"); }
-            body { margin: \(plain ? "0" : "12px"); font: \(textSize)px -apple-system, sans-serif; line-height: 1.45; overflow-wrap: break-word;
+            body { margin: \(plain ? "0" : "12px"); font: \(font(forPrint: forPrint)); line-height: 1.45; overflow-wrap: break-word;
                    \(plain ? "background: transparent" : "background: #fff; color: #1d1d1f"); }
             .nolla-text { white-space: pre-wrap; }
             html { -webkit-text-size-adjust: 100%; }
