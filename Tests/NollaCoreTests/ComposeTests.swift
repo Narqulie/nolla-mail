@@ -116,6 +116,51 @@ func at(_ name: String) -> String { "\(name)@example.com" }
         #expect(await model.send(despiteWarning: true))
     }
 
+    /// The address replies should go to is only known to the server. The editor does not wait for it, and the send does.
+    @Test func aReplyOpensBeforeTheServerSaysWhereItGoes() async throws {
+        let answer = DispatchSemaphore(value: 0)
+        let app = try await app { _, path in
+            guard path.hasSuffix("/api/threads/t") else { return (404, "{}") }
+            answer.wait()
+            return (200, #"{"thread":{"messages":[{"id":"m","headers":{"reply-to":"\#(at("list"))"}}]}}"#)
+        }
+        let mail = try await message(from: at("friend"), draft: false)
+        try await db.pool.write { [db] in try db.apply([], bodies: [BodyObservation(key: .init(accountId: "a", messageId: "m"), text: "Stored")], account: "a", in: $0) }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .replyAll, message: mail))
+        #expect(model.ready && model.to == at("friend") && model.quote.contains("Stored"))
+        #expect(!StubServer.requests(host).contains("POST hydration"))
+        model.to += ", " + at("other")
+        let first = Task { await model.send() }
+        try await Task.sleep(for: .milliseconds(50))
+        answer.signal()
+        // The user has not seen this address yet.
+        #expect(await !first.value)
+        #expect(model.to == at("list") + ", " + at("other") && app.toast?.isError == true)
+        #expect(await model.send())
+    }
+
+    /// The draft was saved while there was a connection. The message carries all of itself, so it can wait in the queue.
+    @Test func aSavedMessageIsQueuedWithoutAConnection() async throws {
+        nonisolated(unsafe) var away = false
+        let model = await written(try await app { [draftSaved] method, path in away ? nil : draftSaved(method, path) })
+        try await model.save()
+        away = true
+        #expect(await model.send())
+        let mail = try JSONDecoder().decode(JSON.self, from: try #require(try await db.nextOperation(account: "a")).payload)["intent"]
+        #expect(mail["html"].string?.contains("Three paragraphs") == true && mail["replacesDraftOfSession"].string == model.sessionId)
+    }
+
+    @Test func aSavedMessageWithAFileIsNotQueuedWithoutAConnection() async throws {
+        nonisolated(unsafe) var away = false
+        let model = await written(try await app { [draftSaved] method, path in away ? nil : draftSaved(method, path) })
+        model.attach(Data([1]), name: "a.pdf", type: "application/pdf")
+        try await model.save()
+        away = true
+        #expect(await !model.send())
+        #expect(try await db.nextOperation(account: "a") == nil)
+    }
+
     /// The answer to the first try is lost. The server takes a second one with the same id for the same job.
     @Test func sendingLaterTwiceIsOneJob() async throws {
         nonisolated(unsafe) var tries = 0

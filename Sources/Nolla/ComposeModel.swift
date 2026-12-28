@@ -83,6 +83,8 @@ final class ComposeModel {
     @ObservationIgnored private var draftId: String?
     @ObservationIgnored private var draftMessageIds: Set<String> = []
     @ObservationIgnored private var dirty = false
+    /// Looks up where a reply goes.
+    @ObservationIgnored private var replyAddress: Task<Void, Never>?
     /// The mail came to an address that may be the user's, and nobody could say.
     @ObservationIgnored private var mayBeWrongSender = false
     @ObservationIgnored private var standardSignature = ""
@@ -212,9 +214,11 @@ final class ComposeModel {
     }
 
     private func quote(_ message: Message, _ service: MailService) async throws {
-        var problem: (any Error)?
-        do { try await service.loadBody(message) } catch { problem = error }
-        let body = try await service.database.storedBody(message)
+        var body = try await service.database.storedBody(message), problem: (any Error)?
+        if body == nil {
+            do { try await service.loadBody(message) } catch { problem = error }
+            body = try await service.database.storedBody(message)
+        }
         // A reply stands without its quote. A forward without the message is only a header.
         if request.kind == .forward, body == nil { throw problem ?? MailError.server("The message to forward could not be loaded.") }
         let plain = message.subject.replacing(/^(?i)\s*(re|fwd?|vs|vl)\s*:\s*/, with: "")
@@ -230,18 +234,36 @@ final class ComposeModel {
         }
         subject = "Re: \(plain)"
         quote = HTML.replyQuote(from: message.sender, date: message.date, html: body?.html, text: body?.text)
-        let own = Set((app.accounts.map(\.account.email) + aliases.map(\.email)).map { $0.lowercased() })
-        func others(_ list: [String]) -> [String] { list.filter { !own.contains(Address($0).email.lowercased()) } }
-        // Falls back to the sender when the server cannot be asked. An address the user has approved stands.
-        let target = if request.to.isEmpty { (try? await service.replyRecipient(of: message)) ?? message.sender } else { request.to }
-        to = target
-        if request.kind == .replyAll {
-            if message.sent { cc = message.cc.joined(separator: ", ") } else {
-                let taken = Set(Address.list(target).map { Address($0).email.lowercased() })
-                cc = others(message.recipients + message.cc).filter { !taken.contains(Address($0).email.lowercased()) }.joined(separator: ", ")
-            }
-        }
+        // An address the user has approved stands. An own message is answered to the people it went to.
+        to = request.to.isEmpty ? message.sent ? message.recipients.joined(separator: ", ") : message.sender : request.to
+        cc = copies(of: message, besides: to)
         showCopies = !cc.isEmpty
+        if request.to.isEmpty, !message.sent { findReplyAddress(of: message, service) }
+    }
+
+    /// Who else gets a reply to all.
+    private func copies(of message: Message, besides target: String) -> String {
+        guard request.kind == .replyAll else { return "" }
+        guard !message.sent else { return message.cc.joined(separator: ", ") }
+        let own = (app.accounts.map(\.account.email) + aliases.map(\.email)).map { $0.lowercased() }
+        let left = Set(own + Address.list(target).map { Address($0).email.lowercased() })
+        return (message.recipients + message.cc).filter { !left.contains(Address($0).email.lowercased()) }.joined(separator: ", ")
+    }
+
+    /// Mail can ask for replies to an address that is not its sender's. Only the server knows it, and the editor does not
+    /// wait for that. It stays with the sender when the server cannot be asked.
+    private func findReplyAddress(of message: Message, _ service: MailService) {
+        let sender = to, others = cc
+        replyAddress = Task {
+            guard let target = try? await service.replyRecipient(of: message), target != sender, to.contains(sender) else { return }
+            let untouched = !dirty
+            to = to.replacingOccurrences(of: sender, with: target)
+            if cc == others { cc = copies(of: message, besides: target) }
+            guard untouched else { return }
+            // The user has written nothing, so there is nothing to save.
+            saveTimer?.cancel()
+            dirty = false
+        }
     }
 
     // MARK: Saving
@@ -471,7 +493,12 @@ final class ComposeModel {
     /// Returns true when the message is on its way and the window can close. Nobody sees the message when it is
     /// `unattended`, so it then has to be whole.
     func send(despiteWarning: Bool = false, unattended: Bool = false) async -> Bool {
-        guard ready, !(unattended && incomplete) else { return false }
+        guard ready, !sending, !(unattended && incomplete) else { return false }
+        sending = true
+        defer { sending = false }
+        let known = to
+        await replyAddress?.value
+        guard to == known else { return fail("The sender wants replies at \(to). Check the address, and send again.") }
         let all = Address.list(to) + Address.list(cc) + Address.list(bcc)
         guard !all.isEmpty else { return fail("Add a recipient first.") }
         if let wrong = all.first(where: { !Address.isValid($0) }) { return fail("“\(wrong)” is not a complete email address.") }
@@ -485,8 +512,6 @@ final class ComposeModel {
         }
         if let sendAt, sendAt < .now { return fail("The time to send has passed. Choose a new one.") }
         if let remindAt, remindAt <= sendAt ?? .now { return fail("The reminder has to come after the message is sent.") }
-        sending = true
-        defer { sending = false }
         dropUnusedPictures()
         let expected = files.count, session = sessionId
         saveTimer?.cancel()
@@ -498,7 +523,11 @@ final class ComposeModel {
             guard files.count == expected, !files.contains(where: \.uploading), !(unattended && incomplete) else { return false }
             let missing = Set(RichText.contentIds(in: text)).subtracting(files.compactMap(\.contentId))
             guard missing.isEmpty else { return fail("An image in the text did not reach the server. Delete it and add it again.") }
-            if draftId != nil || timed { try await save() }
+            if draftId != nil || timed {
+                do { try await save() } catch where !timed && files.isEmpty && request.kind != .draft && Self.isAway(error) {
+                    // The message carries all of itself, so it can wait in the queue. The server then removes the draft.
+                }
+            }
             // A draft that is gone took its files along, and its message may be out already.
             guard sessionId == session else { return fail("The earlier draft is gone, and may have been sent. Look in Sent, and check the files here, before you send again.") }
             var message = mail
@@ -535,6 +564,11 @@ final class ComposeModel {
             app.show(error)
             return false
         }
+    }
+
+    /// Whether an error says that the server could not be reached, and nothing about the message.
+    private static func isAway(_ error: any Error) -> Bool {
+        if case MailError.paused = error { true } else { error is URLError }
     }
 
     private func fail(_ text: String) -> Bool {
