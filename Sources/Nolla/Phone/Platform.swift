@@ -77,7 +77,9 @@ extension View {
     /// What stands above a list and stays there. Rows fade out under it at a height of our own: the system's blur at the
     /// top can stay stretched far over the list after a refresh (iOS 27.2).
     func topBar(@ViewBuilder _ bar: () -> some View) -> some View {
-        scrollEdgeEffectHidden(true, for: .top).overlay { TopFade() }.safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { bar() } }
+        overlay { TopFade() }.safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { bar() } }
+            // Outside the bar, since the tabs in it are a scroll view under the title and have a blur of their own.
+            .scrollEdgeEffectHidden(true, for: .top)
     }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View {
