@@ -16,6 +16,11 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         return Server(baseURL: URL(string: "https://\(host)")!, cookie: "c", protocolClasses: [StubServer.self])
     }
     static func requests(_ host: String) -> [String] { lock.withLock { log[host] ?? [] } }
+    nonisolated(unsafe) private static var bodies: [String: [(what: String, body: Data)]] = [:]
+    /// The JSON sent to a path, oldest first.
+    static func sent(_ host: String, to what: String) -> [JSON] {
+        lock.withLock { bodies[host] ?? [] }.filter { $0.what == what }.compactMap { try? JSONDecoder().decode(JSON.self, from: $0.body) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -23,6 +28,7 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         let url = request.url!, host = url.host!, method = request.httpMethod!
         let answer = Self.lock.withLock {
             Self.log[host, default: []].append("\(method) \(url.lastPathComponent)")
+            if let stream = request.httpBodyStream { Self.bodies[host, default: []].append(("\(method) \(url.lastPathComponent)", Self.read(stream))) }
             return Self.answers[host]
         }
         let (status, body) = answer?(method, url.path) ?? (URLError.Code.notConnectedToInternet.rawValue, "")
@@ -35,6 +41,14 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         client!.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+
+    private static func read(_ stream: InputStream) -> Data {
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        stream.open()
+        defer { stream.close() }
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data += buffer[..<count] }
+        return data
+    }
 }
 
 private final class Events: @unchecked Sendable {

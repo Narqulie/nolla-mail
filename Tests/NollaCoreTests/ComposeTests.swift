@@ -5,6 +5,8 @@ import Testing
 @testable import Nolla
 @testable import NollaCore
 
+func at(_ name: String) -> String { "\(name)@example.com" }
+
 /// What a message window does with text when things go wrong.
 @Suite @MainActor struct ComposeTests {
     private let db: MailDatabase
@@ -72,6 +74,31 @@ import Testing
         #expect(await !model.send())
         #expect(drafts == ["GET drafts"])
         #expect(try await unsent().isEmpty)
+    }
+
+    /// Everything in the message, as the server gets it.
+    @Test func aSendCarriesAllOfTheMessage() async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"What they wrote"}]}"#)
+                : path.hasSuffix("signature") ? (200, #"{"signatureHtml":"<p>Signed</p>"}"#)
+                : path.hasSuffix("send-as") ? (200, #"{"addresses":[{"email":"\#(at("main"))","isDefault":true},{"email":"\#(at("alias"))","name":"Me","isDefault":false}]}"#) : (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
+        model.sender = .init(accountId: "a", email: at("alias"))
+        (model.cc, model.bcc) = (at("c"), at("b") + ", " + at("b2"))
+        model.text = NSAttributedString(string: "My answer", attributes: RichText.base)
+        let before = MailDatabase.nowMs
+        #expect(await model.send())
+        let payload = try JSONDecoder().decode(JSON.self, from: try #require(try await db.nextOperation(account: "a")).payload), mail = payload["intent"]
+        #expect(mail["kind"].string == "send" && mail["from"].string == "\"Me\" <\(at("alias"))>")
+        #expect(mail["to"].strings == [at("friend")] && mail["cc"].strings == [at("c")] && mail["bcc"].strings == [at("b"), at("b2")])
+        #expect(mail["subject"].string == "Re: S" && mail["html"].string?.contains("My answer") == true && mail["html"].string?.contains("Signed") == true)
+        #expect(mail["quotedHtml"].string?.contains("What they wrote") == true)
+        #expect(mail["replyToMessageId"].string == "m" && mail["replyToConversationId"].string == "t")
+        #expect(mail["providerDraftId"].string == nil && mail["replacesDraftOfSession"].string == model.sessionId)
+        // The time to undo it.
+        #expect(Int64(mail["sendAtMs"].int ?? 0) >= before + Int64(MailDatabase.undoSendSeconds) * 1000)
     }
 
     @Test func anUndoneMessageIsSavedWhenItsWindowCloses() async throws {
