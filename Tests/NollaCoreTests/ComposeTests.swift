@@ -889,6 +889,45 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["keep"])
     }
 
+    /// Nothing else is in the message, and what is left to do is still something to keep.
+    @Test func theRemovalOfTheOnlyThingInAMessageIsRemembered() async throws {
+        let server = DraftServer(holding: [.init(name: "a")]), app = try await app(server.answer), model = try await open(app)
+        (model.to, model.subject, model.text) = ("", "", NSAttributedString())
+        server.set(.away)
+        model.remove(model.attached[0])
+        model.close(saving: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try await reopened(app).attached.isEmpty)
+    }
+
+    /// Its signature and alias are read last. Closed before that, the copy on this device must stay as it was.
+    @Test func aMessageClosedWhileItLoadsKeepsItsSignature() async throws {
+        nonisolated(unsafe) var hold: DispatchSemaphore?
+        let server = DraftServer(), app = try await app { method, path in
+            if path.hasSuffix("signature") {
+                hold?.wait()
+                return hold == nil ? (200, #"{"signatureHtml":"<p>Signed</p>"}"#) : (500, "{}")
+            }
+            return server.answer(method, path)
+        }
+        let model = await written(app)
+        try #require(model.signature == "<p>Signed</p>")
+        try await model.save()
+        server.set(.away)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.keep()
+        let kept = try #require(try await unsent().first), again = ComposeModel(app: app), wait = DispatchSemaphore(value: 0)
+        hold = wait
+        let loading = Task { await again.open(ComposeRequest(kept: kept)) }
+        for _ in 0..<100 where again.subject.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!again.ready)
+        again.keep()
+        #expect(try await unsent().first?.content == kept.content)
+        wait.signal()
+        await loading.value
+    }
+
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
     @Test(arguments: [false, true]) func aPictureOfAnotherAppLeavesWithTheText(quits: Bool) async throws {
         let server = DraftServer(holding: [.init(name: "a", contentId: "pic"), .init(name: "keep")], html: #"Hi <img src=\"cid:pic\">"#), app = try await app(server.answer)

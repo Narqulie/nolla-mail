@@ -368,13 +368,14 @@ final class ComposeModel {
 
     /// Writes the message to this Mac when the server may not have all of it. It is on disk when this returns.
     func keep() {
-        guard dirty || !isSettled else { return }
+        // Before it is ready, the copy on this device knows more than the window.
+        guard ready, dirty || !isSettled else { return }
         write()
     }
 
     private func write() {
         guard let database = app.service?.database ?? database else { return }
-        guard hasContent else { return forget() }
+        guard hasContent || !isSettled else { return forget() }
         do {
             let kept = Kept(request: request, to: to, cc: cc, bcc: bcc, subject: subject, html: RichText.html(text), signature: signature, quote: quote,
                             alias: alias, sendAt: sendAt, remindAt: remindAt, draftId: draftId, draftMessageIds: draftMessageIds,
