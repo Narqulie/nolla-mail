@@ -466,6 +466,20 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message") } == 1)
     }
 
+    /// The server also calls it busy when it cannot read one of the messages. Nothing was checked, so nothing counts as checked,
+    /// and new mail does not wait for it again and again.
+    @Test func theTrashIsLeftAloneForAWhileWhenGmailIsBusy() async throws {
+        let known = #"[{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"m"},"fields":{"receivedAtMs":1,"roles":["trash"]}}]"#
+        try await db.pool.write { [db] in
+            try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data(known.utf8)), bodies: [], account: "a", in: $0)
+            try $0.execute(sql: "UPDATE message SET syncedAt = 1; UPDATE stream SET kind = 'account', scanned = 1, scanStarted = 1000")
+        }
+        let made = try await requests(minutes: 40, listing: false) { _, path in path.hasSuffix("hydration") ? (429, Self.throttled) : (200, Self.noChanges) }
+        let asked = made.filter { $0.what == "hydration" }.map(\.at)
+        #expect(asked.count == 3 && zip(asked.dropFirst(), asked).allSatisfy { $0 - $1 >= 900 })
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT syncedAt FROM message") } == 1)
+    }
+
     @Test func aLongListingStaysWithinItsShare() async throws {
         nonisolated(unsafe) var pages = 0
         let made = try await requests(minutes: 10) { _, path in

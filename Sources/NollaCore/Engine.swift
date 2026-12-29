@@ -53,6 +53,8 @@ public actor Engine {
     private var spent: [(at: Date, units: Int)] = []
     /// Nothing is read from the mailbox before this, and how often in a row that was needed.
     private var restUntil = Date.distantPast, rests = 0
+    /// When spam and the trash may be asked about again.
+    private var hiddenMailDue = Date.distantPast
     private var restarted: [String: Date] = [:]
     private var resting = false
     private let now: @Sendable () -> Date
@@ -352,6 +354,7 @@ public actor Engine {
     /// A listing says nothing of spam and the trash, so mail there that was deleted for good before it is asked for by id,
     /// once for each listing. A search cannot tell: the server leaves out senders it ignores. Returns false when nothing is left to ask.
     private func checkHiddenMail() async throws -> Bool {
+        guard hiddenMailDue <= now() else { return false }
         let id = account, database = database
         let ids = try await database.pool.read { db in
             try String.fetchAll(db, sql: """
@@ -378,6 +381,8 @@ public actor Engine {
             // One message the server cannot read must not make the mailbox rest again and again, which holds up new mail.
             switch error {
             case .signedOut, .reconnectAccount: break
+            // The server says this of any error it does not know, too.
+            case .paused: hiddenMailDue = now() + 900
             default: try await database.pool.write(markAsked)
             }
             throw error
