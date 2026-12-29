@@ -189,19 +189,13 @@ struct TabStrip: View {
     @State private var hidden = Hidden()
     @State private var overflows = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if DEBUG
-    /// Without the button, for comparison.
-    @AppStorage("tabsFadeOnly") private var fadeOnly = false
-    #else
-    private let fadeOnly = false
-    #endif
 
     private struct Hidden: Equatable { var before = 0.0, after = 0.0 }
 
     var body: some View {
         HStack(spacing: 0) {
-            strip(showsNew: fadeOnly || !overflows)
-            if overflows, !fadeOnly { more }
+            strip(showsNew: !overflows)
+            if overflows { more }
         }
     }
 
@@ -254,7 +248,7 @@ struct TabStrip: View {
             } action: { _, new in
                 hidden = new
                 // The button and the plus differ by four points in width. Without them the strip could change back and forth.
-                overflows = new.before + new.after + (overflows && !fadeOnly ? 4 : 0) > 1
+                overflows = new.before + new.after + (overflows ? 4 : 0) > 1
             }
             // Fades where there is more, so that no name is cut in the middle.
             .mask {
