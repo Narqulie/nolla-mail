@@ -381,7 +381,8 @@ final class ComposeModel {
     private var mail: OutgoingMail {
         let written = RichText.html(text)
         let reply = request.kind == .reply || request.kind == .replyAll
-        return OutgoingMail(from: alias.flatMap { $0.isDefault ? nil : $0.header }, to: Address.list(to), cc: Address.list(cc), bcc: Address.list(bcc), subject: subject,
+        // Without a draft the server knows the main address by itself. A draft keeps the sender it has until it is told another.
+        return OutgoingMail(from: alias.flatMap { $0.isDefault && draftId == nil ? nil : $0.header }, to: Address.list(to), cc: Address.list(cc), bcc: Address.list(bcc), subject: subject,
                             html: signature.isEmpty ? written : "\(written)<br>\(signature)", quotedHtml: quote.isEmpty ? "" : "<br>\(quote)",
                             replyToMessageId: reply ? request.message?.id : nil,
                             replyToThreadId: reply || request.kind == .draft ? request.message?.threadId : nil,

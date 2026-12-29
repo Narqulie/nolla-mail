@@ -523,6 +523,20 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["keep.pdf"])
     }
 
+    /// The server keeps the sender a draft has when it is not told another one.
+    @Test func aDraftGoesBackToTheMainAddress() async throws {
+        let server = DraftServer()
+        let model = await written(try await app { method, path in path.hasSuffix("send-as") ? (200, Self.addresses) : server.answer(method, path) })
+        model.sender = .init(accountId: "a", email: at("alias"))
+        try await model.save()
+        #expect(StubServer.sent(host, to: "POST drafts").last?["content"]["from"].string == at("alias"))
+        model.sender = .init(accountId: "a", email: at("main"))
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        #expect(await model.send())
+        #expect(StubServer.sent(host, to: "PUT d1").last?["content"]["from"].string == at("main"))
+        #expect(try await queued()?["from"].string == at("main"))
+    }
+
     // MARK: Files of a message
 
     private func open(_ app: AppModel) async throws -> ComposeModel {
