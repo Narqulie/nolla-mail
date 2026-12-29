@@ -111,7 +111,8 @@ extension MailService {
         email["from"] = mail.from
         let answer: Answer = try await server.send("POST", "/api/user/scheduled-emails", account: account, body: Server.json([
             "clientMutationId": request, "threadId": mail.replyToThreadId ?? NSNull(), "messageIds": [String](),
-            "email": email, "draftMessageIds": mail.draftMessageIds,
+            // The server takes no more than 50.
+            "email": email, "draftMessageIds": Array(mail.draftMessageIds.suffix(50)),
             "sendAt": sendAt?.formatted(format) ?? NSNull(), "remindAt": remindAt?.formatted(format) ?? NSNull(),
         ]))
         await wake(account)

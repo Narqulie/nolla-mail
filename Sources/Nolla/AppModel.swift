@@ -168,29 +168,28 @@ final class AppModel {
         erasing = erase
         defer { erasing = false }
         self.service = nil
-        if erase {
-            // An open message could otherwise store its text again behind the erasing.
-            composing.forEach { $0.stopKeeping() }
-            // The server may be away, and signing out here does not depend on it.
-            Task { try? await service.endSession() }
-        }
-        if let serverURL {
-            do { try Keychain.setSession(nil, for: serverURL) } catch {
-                // Without an address, the next start does not sign in with what is left.
-                UserDefaults.standard.removeObject(forKey: Self.serverKey)
-                show(error)
-            }
-        }
         (accounts, unsent) = ([], [])
         status = [:]
         startProblem = nil
         undoStack = []
         undoTitle = nil
         Platform.setBadge(0)
-        guard erase else { return }
-        Preview.removeOldFiles()
-        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
-        do { try await service.database.eraseAll() } catch { show(error) }
+        if erase {
+            // An open message could otherwise store its text again behind the erasing.
+            composing.forEach { $0.stopKeeping() }
+            Preview.removeOldFiles()
+            if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+            do { try await service.database.eraseAll() } catch { show(error) }
+            // The session ends after that. If Nolla is killed before, the next start opens the mailbox, and the user can see
+            // that it is still here. The server may be away, and signing out here does not depend on it.
+            Task { try? await service.endSession() }
+        }
+        guard let serverURL else { return }
+        do { try Keychain.setSession(nil, for: serverURL) } catch {
+            // Without an address, the next start does not sign in with what is left.
+            UserDefaults.standard.removeObject(forKey: Self.serverKey)
+            show(error)
+        }
     }
 
     private func handle(_ event: EngineEvent) {

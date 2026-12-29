@@ -40,7 +40,8 @@ private final class DraftServer: @unchecked Sendable {
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
     var sizes: [Int] { lock.withLock { stored.map(\.size) } }
     /// Another mail app puts these files into the draft in place of its own.
-    func replace(with names: String...) { lock.withLock { stored = names.map { .init(id: "web-\($0)", name: $0) } } }
+    func replace(with names: String...) { replace(with: names) }
+    func replace(with names: [String]) { lock.withLock { stored = names.map { .init(id: "web-\($0)", name: $0) } } }
     var hasDraft: Bool { lock.withLock { exists } }
     private var late: (before: [Stored], file: Stored)?
     /// The file whose upload was given up arrives after all. Gmail then gets the whole draft as it was when that upload began.
@@ -127,6 +128,17 @@ private final class DraftServer: @unchecked Sendable {
         try await service.startOffline()
         await service.stop()
         return AppModel(service: service)
+    }
+
+    /// The app as it knows its accounts, of which one is at Gmail.
+    private func known(_ answer: @escaping StubServer.Answer) async throws -> AppModel {
+        var states: [MailDatabase.AccountState] = []
+        for try await now in db.accounts().values(in: db.pool) {
+            states = now
+            break
+        }
+        try #require(!states.isEmpty)
+        return AppModel(service: try #require(try await app(answer).service), accounts: states)
     }
 
     private func unsent() async throws -> [KeptMessage] { try await db.pool.read { try MailDatabase.unsent($0) } }
@@ -1356,6 +1368,92 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await unsent().isEmpty)
     }
 
+    /// The message is out, and nothing may make a copy of it that says otherwise: not the pause after typing, and not an
+    /// iPhone that leaves the app. A removed file that is still in the draft is no reason either, since nothing of the draft goes.
+    @Test(arguments: [false, true]) func aMessageThatIsOutIsNotKeptAgain(leavesTheApp: Bool) async throws {
+        let server = DraftServer(), put = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var holds = false
+        let app = try await app { method, path in
+            if method == "PUT", holds { put.wait() }
+            return server.answer(method, path)
+        }
+        let model = await written(app)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        server.set(.refuses)
+        model.remove(model.attached[0])
+        holds = true
+        var sent: Bool?
+        let sending = Task { sent = await model.send() }
+        for _ in 0..<100 where !drafts.contains("PUT d1") { try await Task.sleep(for: .milliseconds(10)) }
+        model.subject = "Letter!"
+        try await Task.sleep(for: .milliseconds(300))
+        holds = false
+        for _ in 0..<5 { put.signal() }
+        while leavesTheApp, sent == nil {
+            model.keep()
+            await Task.yield()
+        }
+        await sending.value
+        #expect(sent == true)
+        if leavesTheApp { model.keep() } else { try await Task.sleep(for: .milliseconds(700)) }
+        #expect(try await unsent().isEmpty)
+        #expect(try await queued() != nil)
+    }
+
+    /// The server takes 50 of the messages that a draft has been, and Edit in Scheduled needs the newest.
+    @Test func aLongMessageCanBeSentLater() async throws {
+        nonisolated(unsafe) var saves = 0
+        let model = await written(try await app { [draftSaved] method, path in
+            if path.hasSuffix("scheduled-emails") { return (200, #"{"id":"s1"}"#) }
+            if path.hasSuffix("attachments") { return (200, #"{"messageId":"m\#(saves)","attachments":[]}"#) }
+            guard path.hasSuffix("drafts") || method == "PUT" else { return draftSaved(method, path) }
+            saves += 1
+            return (200, #"{"draftId":"d1","messageId":"m\#(saves)"}"#)
+        })
+        for number in 1...60 {
+            model.subject = "\(number)"
+            try await model.save()
+        }
+        model.sendAt = .now + 3600
+        #expect(await model.send())
+        let ids = StubServer.sent(host, to: "POST scheduled-emails").first?["draftMessageIds"].strings ?? []
+        #expect(ids.count == 50 && ids.last == "m\(saves)" && ids.first == "m\(saves - 49)")
+    }
+
+    /// Gmail keeps the id that Nolla gives a file, so one without it is another one, whatever its name.
+    @Test func aFailedFileIsNotTakenForThatOfAnotherApp() async throws {
+        let server = DraftServer(), app = try await known(server.answer), model = await written(app)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        try await arrived(model)
+        server.set(.refuses)
+        model.attach(Data([1, 2]), name: "a.pdf", type: "application/pdf")
+        try await arrived(model)
+        server.set(.none)
+        server.replace(with: "keep", "a.pdf")
+        #expect(await !model.send())
+        #expect(server.sizes.sorted() == [1, 1, 2] && says(app, "a.pdf is in the draft and not in this message"))
+        #expect(await model.send())
+        #expect(server.files == ["a.pdf", "keep"] && server.sizes.sorted() == [1, 2])
+    }
+
+    /// The server counts what is in the draft, so a file that has to go makes room first.
+    @Test func aFileThatHasToGoMakesRoomForTheTenth() async throws {
+        let server = DraftServer(), names = (1...9).map { "\($0)" }, app = try await app { method, path in
+            method == "POST" && path.hasSuffix("attachments") && server.files.count >= 10 ? (400, #"{"error":"Attach at most 10 files.","isKnownError":true}"#) : server.answer(method, path)
+        }
+        let model = await written(app)
+        for name in names { model.attach(Data([1]), name: name, type: "application/pdf") }
+        try await arrived(model)
+        server.replace(with: names + ["v2"])
+        #expect(await !model.send())
+        #expect(says(app, "v2 is in the draft"))
+        model.attach(Data([1]), name: "tenth", type: "application/pdf")
+        try await arrived(model)
+        #expect(await model.send())
+        #expect(server.files == (names + ["tenth"]).sorted())
+    }
+
     /// One answer of the server leaves them out. Their ids tell them apart when the next one has them.
     @Test func twoFilesOfOneNameSurviveAnIncompleteList() async throws {
         let server = DraftServer(ownIds: true, drift: 10)
@@ -1694,15 +1792,10 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.text.string == "Three paragraphs")
     }
 
-    /// Erasing a large mailbox takes a while. Signing in again meanwhile must not be undone when it ends.
-    @Test func signingOutIsDoneBeforeTheErasing() async throws {
-        var states: [MailDatabase.AccountState] = []
-        for try await now in db.accounts().values(in: db.pool) {
-            states = now
-            break
-        }
-        let app = AppModel(service: try #require(try await app { _, _ in nil }.service), accounts: states)
-        try #require(!app.accounts.isEmpty)
+    /// Erasing a large mailbox takes a while. Nobody signs in meanwhile, and the session lasts as long: when Nolla is killed
+    /// in the middle, the next start opens the mailbox, and the user sees that it is still here.
+    @Test func theSessionEndsAfterTheErasing() async throws {
+        let app = try await known { _, _ in nil }
         let done = DispatchSemaphore(value: 0), busy = Task.detached { [db] in try await db.pool.write { _ in _ = done.wait(timeout: .now() + 5) } }
         try await Task.sleep(for: .milliseconds(50))
         let leaving = Task { await app.signOut(erase: true) }
@@ -1710,11 +1803,15 @@ private final class DraftServer: @unchecked Sendable {
         #expect(app.service == nil && app.accounts.isEmpty)
         // A session that began now would write to the same file.
         #expect(app.erasing)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!StubServer.requests(host).contains("POST sign-out"))
         done.signal()
         try await busy.value
         await leaving.value
         #expect(!app.erasing)
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM account") } == 0)
+        for _ in 0..<100 where !StubServer.requests(host).contains("POST sign-out") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(StubServer.requests(host).contains("POST sign-out"))
     }
 
     /// The text of a card that is being sent is part of what signing out erases.

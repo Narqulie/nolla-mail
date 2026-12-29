@@ -138,8 +138,11 @@ struct PhoneComposer: View {
                     guard var data = try await item.loadTransferable(type: Data.self), let source = CGImageSourceCreateWithData(data as CFData, nil),
                           var type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }) else { throw MailError.server("The photo could not be read.") }
                     // The server takes only these in the text. The picker is asked for JPEG, but a raw photo, for one, has none.
-                    if inText, ![UTType.jpeg, .png, .gif, .webP].contains(type), let jpeg = Photo.jpeg(data) { (data, type) = (jpeg, .jpeg) }
-                    let mime = type.preferredMIMEType ?? "image/jpeg", name = "Photo \(index + 1).\(type.preferredFilenameExtension ?? "jpg")"
+                    if inText, ![UTType.jpeg, .png, .gif, .webP].contains(type) {
+                        guard let jpeg = Photo.jpeg(data) else { throw MailError.server("The photo could not be read.") }
+                        (data, type) = (jpeg, .jpeg)
+                    }
+                    let mime = type.preferredMIMEType ?? "application/octet-stream", name = "Photo \(index + 1).\(type.preferredFilenameExtension ?? "jpg")"
                     if inText { editor.view?.insert(data, name: name, type: mime) } else { model.attachPhoto(data, name: name, type: mime) }
                 } catch { AppModel.shared.show(error) }
             }

@@ -63,7 +63,7 @@ final class ComposeModel {
         var alias: SendAs?
         var sendAt, remindAt: Date?
         var draftId: String?
-        var draftMessageIds: Set<String>
+        var draftMessageIds: [String]
         var files: [File]
         /// Not there in messages kept by 0.2.0.
         var pictures, dropped: Set<String>?
@@ -129,7 +129,8 @@ final class ComposeModel {
     /// A run of `settle` waits for its turn.
     @ObservationIgnored private var settling = false
     @ObservationIgnored private var draftId: String?
-    @ObservationIgnored private var draftMessageIds: Set<String> = []
+    /// Every message this draft has been, the newest last.
+    @ObservationIgnored private var draftMessageIds: [String] = []
     @ObservationIgnored private var dirty = false
     /// Looks up where a reply goes.
     @ObservationIgnored private var replyAddress: Task<Void, Never>?
@@ -291,7 +292,8 @@ final class ComposeModel {
         }
         // Everything has arrived. A draft that is half open would be saved that way.
         draftId = draft.draftId
-        draftMessageIds = Set([message.id, listed.messageId].compactMap { $0 })
+        draftMessageIds = [message.id]
+        know(listed.messageId)
         self.images = images
         (to, cc, bcc, subject) = (draft.to, draft.cc, draft.bcc, draft.subject)
         showCopies = !cc.isEmpty || !bcc.isEmpty
@@ -423,7 +425,7 @@ final class ComposeModel {
                             replyToMessageId: reply ? request.message?.id : nil,
                             replyToThreadId: reply || request.kind == .draft ? request.message?.threadId : nil,
                             // An opened draft is sent as it is, since only the draft knows which message it answers.
-                            providerDraftId: files.isEmpty && request.kind != .draft ? nil : draftId, sessionId: sessionId, draftMessageIds: Array(draftMessageIds))
+                            providerDraftId: files.isEmpty && request.kind != .draft ? nil : draftId, sessionId: sessionId, draftMessageIds: draftMessageIds)
     }
 
     func save() async throws {
@@ -499,7 +501,7 @@ final class ComposeModel {
             }
         }
         draftId = saved?.draftId
-        if let id = saved?.messageId { draftMessageIds.insert(id) }
+        know(saved?.messageId)
     }
 
     /// Its window is gone.
@@ -710,7 +712,8 @@ final class ComposeModel {
             }
             let place = self.place
             guard let draft = place.draft else { return }
-            while place == self.place, let file = entries.first(where: { $0.state != .stored }) {
+            // What has to go makes room for the rest: the server has a limit.
+            while place == self.place, let file = entries.first(where: { $0.state == .unwanted }) ?? entries.first(where: { $0.state != .stored }) {
                 do {
                     if file.state == .waiting { try await upload(file, to: draft, in: place, service) } else { try await ask(about: file, in: draft, place, service) }
                 } catch MailError.draftGone where place == self.place {
@@ -753,10 +756,14 @@ final class ComposeModel {
         if entries[index].state == .unsure { hasStored(index) }
     }
 
-    /// Every message this draft has been, so that it opens in one window only.
-    private func know(_ message: String?, in place: Place) {
-        if place == self.place, let message { draftMessageIds.insert(message) }
+    /// Remembers which message the draft is now, so that it opens in one window only.
+    private func know(_ message: String?) {
+        guard let message else { return }
+        draftMessageIds.removeAll { $0 == message }
+        draftMessageIds.append(message)
     }
+
+    private func know(_ message: String?, in place: Place) { if place == self.place { know(message) } }
 
     /// What the draft holds now.
     private func look(at draft: String, _ place: Place, _ service: MailService) async throws -> [MailService.DraftFile] {
@@ -844,13 +851,16 @@ final class ComposeModel {
     }
 
     /// Looks for each file without an id among those that no other file has. One to be removed has to be the very file, since
-    /// another app can have added one of the same name.
+    /// another app can have added one of the same name. So has one that can be sent again, on Gmail, which keeps Nolla's id.
     private func match(_ listed: [MailService.DraftFile], _ find: (File, [MailService.DraftFile]) -> MailService.DraftFile?) {
         for (index, file) in entries.enumerated() where file.serverId == nil && file.state != .waiting {
             let taken = Set(entries.compactMap(\.serverId)), free = listed.filter { !taken.contains($0.id) && !dropped.contains($0.id) }
-            entries[index].serverId = (file.state == .unwanted ? free.first { $0.id == file.id.uuidString.lowercased() } : find(file, free))?.id
+            let isKnown = file.state == .unwanted || (isGmail && sources[file.id] != nil)
+            entries[index].serverId = (isKnown ? free.first { $0.id == file.id.uuidString.lowercased() } : find(file, free))?.id
         }
     }
+
+    private var isGmail: Bool { app.accounts.first { $0.id == accountId }?.account.provider == "google" }
 
     // MARK: Sending
 
@@ -960,8 +970,11 @@ final class ComposeModel {
                 // What was written during the request has made a copy again.
                 forget()
             } else {
-                // The engine drops this copy when the message has gone out.
+                // A removed file that is still in the draft does not go along. If the message comes back, it is one that Nolla does not know.
+                entries.filter { $0.state == .unwanted }.forEach(drop)
+                // The engine drops this copy when the message has gone out. Another one would say that it has not.
                 write()
+                dirty = false
                 try await app.send(message, account: accountId, reopen: reopen)
             }
             dirty = false
