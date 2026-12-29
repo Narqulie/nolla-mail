@@ -868,7 +868,8 @@ private final class DraftServer: @unchecked Sendable {
         model.attach(Data([1]), name: "new", type: "application/pdf")
         try await arrived(model)
         model.remove(File(name: "none", type: "", size: 0, state: .stored))
-        for _ in 0..<100 where model.attached.count == 2 { try await Task.sleep(for: .milliseconds(20)) }
+        // The new file has its trouble when the smaller news is out.
+        try await arrived(model)
         #expect(model.attached.map(\.name) == ["new"] && says(app, "old is not in this message"))
     }
     private typealias File = ComposeModel.File
@@ -1047,6 +1048,35 @@ private final class DraftServer: @unchecked Sendable {
         let model = try await reopened(try await app(server.answer), files: [["name": "a", "size": 1], ["name": "a", "size": 2]])
         #expect(await model.send())
         #expect(server.files == ["a", "a"] && removed.isEmpty)
+    }
+
+    /// The large one never was in the message, and the small one says nothing about it.
+    @Test func twoFilesOfOneNameAreMissedOneByOne() async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"Hei","attachments":[{"attachmentId":"1","filename":"scan.pdf","mimeType":"application/pdf","size":20000000,"inline":false},{"attachmentId":"2","filename":"scan.pdf","mimeType":"application/pdf","size":3,"inline":false}]}]}"#)
+                : server.answer(method, path)
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        model.to = at("friend")
+        #expect(await !model.send(unattended: true))
+        #expect(await !model.send())
+        #expect(says(app, "scan.pdf is not in this message"))
+        #expect(await model.send())
+        #expect(server.files == ["scan.pdf"])
+    }
+
+    @Test func attachingOneOfTwoLostFilesLeavesTheOther() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        server.set(.away)
+        for _ in 0..<2 { model.attach(Data([1]), name: "scan.pdf", type: "application/pdf") }
+        try await arrived(model)
+        model.keep()
+        let again = try await reopened(app)
+        server.set(.none)
+        again.attach(Data([1]), name: "scan.pdf", type: "application/pdf")
+        #expect(await !again.send())
+        #expect(says(app, "scan.pdf is not in this message"))
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.

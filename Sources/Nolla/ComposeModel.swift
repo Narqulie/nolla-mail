@@ -311,11 +311,13 @@ final class ComposeModel {
         guard request.kind != .forward else {
             subject = "Fwd: \(plain)"
             quote = HTML.forwardQuote(of: message, html: body?.html, text: body?.text)
+            var tooLarge: [String] = []
             // shortcut: files of a forwarded message are fetched and attached again, up to the size limit.
             for file in body?.attachments ?? [] {
                 let inText = file.contentId.map { quote.contains("cid:\($0)") } ?? false
-                if !attach(name: file.filename, type: file.mimeType, size: file.size, contentId: inText ? file.contentId : nil, { try await service.attachment(file, of: message) }) { lost.append(file.filename) }
+                if !attach(name: file.filename, type: file.mimeType, size: file.size, contentId: inText ? file.contentId : nil, { try await service.attachment(file, of: message) }) { tooLarge.append(file.filename) }
             }
+            lost += tooLarge
             return
         }
         subject = "Re: \(plain)"
@@ -592,7 +594,7 @@ final class ComposeModel {
         let file = File(name: name, type: type, size: size, contentId: contentId, state: .waiting)
         entries.append(file)
         sources[file.id] = read
-        lost.removeAll { $0 == name }
+        if let found = lost.firstIndex(of: name) { lost.remove(at: found) }
         settle()
         return true
     }
