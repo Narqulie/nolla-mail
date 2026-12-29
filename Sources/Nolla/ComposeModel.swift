@@ -121,8 +121,6 @@ final class ComposeModel {
     @ObservationIgnored private var pictures: Set<String> = []
     /// Where the bytes of a file come from until the draft has it, by its id here.
     @ObservationIgnored private var sources: [UUID: () async throws -> Data] = [:]
-    /// Files taken out whose upload never got an answer. The server can still finish one, so Send looks once more.
-    @ObservationIgnored private var overdue: [File] = []
     /// A run of `settle` waits for its turn.
     @ObservationIgnored private var settling = false
     @ObservationIgnored private var draftId: String?
@@ -276,6 +274,8 @@ final class ComposeModel {
             guard let id = file.contentId, parts.written.contains("cid:\(id)") else { continue }
             images[id] = try await service.attachment(file, of: message)
         }
+        // The answer above names files that the draft cannot remove, and not all that it can.
+        let listed = try await service.draftFiles(draft.draftId, account: accountId)
         await loadIdentity(preferring: [draft.from])
         // A signature stands apart from the text, since the editor keeps only simple styles. A line break follows it before a quote.
         let known = ([standardSignature] + signatures.map(\.signatureHtml) + aliases.compactMap(\.signature)).filter { !$0.isEmpty }
@@ -292,7 +292,11 @@ final class ComposeModel {
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(written, images: images)
         quote = parts.quote
-        entries = draft.attachments.map { File(name: $0.filename, type: $0.mimeType, size: $0.size, contentId: $0.inline ? $0.contentId ?? $0.attachmentId : nil, state: .stored) }
+        // Pictures show in the text. Some apps mark one of them as an attachment all the same.
+        entries = listed.map { file in
+            let isPicture = file.disposition == "inline" || images[file.contentId ?? ""] != nil
+            return File(name: file.filename, type: file.mimeType, size: file.size, contentId: isPicture ? file.contentId : nil, serverId: file.id, state: .stored)
+        }
     }
 
     private func quote(_ message: Message, _ service: MailService) async throws {
@@ -446,7 +450,7 @@ final class ComposeModel {
 
     /// A new message from here on. The files that were in the draft stay behind with it.
     private func startOver() {
-        (sessionId, draftId, draftMessageIds, overdue) = (UUID().uuidString.lowercased(), nil, [], [])
+        (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
         let listed = files
         entries = entries.compactMap { file in
             guard [.waiting, .unsure].contains(file.state), source(of: file) != nil else { return nil }
@@ -731,9 +735,7 @@ final class ComposeModel {
         guard !doubtful.contains(file.id) else { throw MailError.server("The draft has more than one file of this name.") }
         let id = entries[index].serverId, isThere = listed.contains { $0.id == id }
         switch (entries[index].state, isThere) {
-        case (.unwanted, false):
-            if id == nil { overdue.append(entries[index]) }
-            drop(file)
+        case (.unwanted, false): drop(file)
         case (.unwanted, true):
             // Nolla can quit before the answer, and a second try has to mean the same file.
             write()
@@ -749,14 +751,23 @@ final class ComposeModel {
         }
     }
 
-    /// Lists the overdue files that are in the draft after all as unwanted, which they are.
-    private func findOverdue(in draft: String, _ service: MailService) async throws {
-        let listed = try await service.draftFiles(draft, account: accountId)
-        entries += overdue
-        _ = claim(listed)
-        overdue = entries.filter { $0.state == .unwanted && $0.serverId == nil }
-        overdue.forEach(drop)
-        for index in entries.indices where entries[index].state == .unwanted { entries[index].trouble = "It arrived late." }
+    /// Makes `entries` say where the draft differs from the message. The draft goes out with everything that is in it, and an
+    /// upload or a save that was given up can still have changed it, as another mail app can.
+    private func compare(with draft: String, _ service: MailService) async throws {
+        let place = self.place, listed = try await service.draftFiles(draft, account: accountId)
+        guard place == self.place else { return }
+        // Messages kept by 0.2.0 have no ids yet.
+        let doubtful = claim(listed), names = Set(entries.filter { doubtful.contains($0.id) }.map(\.name))
+        for index in entries.indices where entries[index].state == .stored && !listed.contains(where: { $0.id == entries[index].serverId }) {
+            (entries[index].state, entries[index].serverId, entries[index].trouble) = (.unsure, nil, "It is no longer in the draft.")
+        }
+        // The server could give a file another id. Only the same name and size count as the same file here.
+        claimExactly(listed)
+        for index in entries.indices where entries[index].state == .unsure && entries[index].serverId != nil { hasStored(index) }
+        let held = Set(entries.compactMap(\.serverId))
+        entries += listed.filter { !held.contains($0.id) && !names.contains($0.filename) }
+            .map { File(name: $0.filename, type: $0.mimeType, size: $0.size, contentId: $0.contentId, serverId: $0.id, state: .unwanted) }
+        if !isSettled { write() }
     }
 
     /// The draft does not have a file that is wanted.
@@ -767,23 +778,29 @@ final class ComposeModel {
 
     /// Gives files their ids from the draft's list, and returns those that could be any of several.
     private func claim(_ listed: [MailService.DraftFile]) -> Set<UUID> {
-        func match(_ find: (File, [MailService.DraftFile]) -> MailService.DraftFile?) {
-            for (index, file) in entries.enumerated() where file.serverId == nil && file.state != .waiting {
-                let taken = Set(entries.compactMap(\.serverId))
-                entries[index].serverId = find(file, listed.filter { !taken.contains($0.id) })?.id
-            }
-        }
-        match { file, free in
-            free.first { $0.id == file.id.uuidString.lowercased() } ?? free.first { file.contentId != nil && $0.contentId == file.contentId }
-                ?? free.first { $0.filename == file.name && $0.size == file.size }
-        }
+        claimExactly(listed)
         var doubtful: Set<UUID> = []
-        match { file, free in
+        match(listed) { file, free in
             let named = free.filter { $0.filename == file.name }
             if named.count > 1 { doubtful.insert(file.id) }
             return named.count == 1 ? named[0] : nil
         }
         return doubtful
+    }
+
+    private func claimExactly(_ listed: [MailService.DraftFile]) {
+        match(listed) { file, free in
+            free.first { $0.id == file.id.uuidString.lowercased() } ?? free.first { file.contentId != nil && $0.contentId == file.contentId }
+                ?? free.first { $0.filename == file.name && $0.size == file.size }
+        }
+    }
+
+    /// Looks for each file without an id among those that no other file has.
+    private func match(_ listed: [MailService.DraftFile], _ find: (File, [MailService.DraftFile]) -> MailService.DraftFile?) {
+        for (index, file) in entries.enumerated() where file.serverId == nil && file.state != .waiting {
+            let taken = Set(entries.compactMap(\.serverId))
+            entries[index].serverId = find(file, listed.filter { !taken.contains($0.id) })?.id
+        }
     }
 
     // MARK: Sending
@@ -836,7 +853,8 @@ final class ComposeModel {
             }
             // Without files the message carries all of itself. Otherwise the draft goes out, with everything that is in it.
             if !files.isEmpty || timed || request.kind == .draft, let file = entries.first(where: { $0.state == .unwanted }) {
-                return "\(file.name), which you removed, is still in the draft: \(file.trouble ?? "It is being removed.") Press Send to try again, or copy the text to a new message."
+                guard let trouble = file.trouble else { return "\(file.name) is in the draft and not in this message. Press Send to take it out and send." }
+                return "\(file.name), which you removed, is still in the draft: \(trouble) Press Send to try again, or copy the text to a new message."
             }
             let missing = Set(RichText.contentIds(in: text)).subtracting(files.compactMap(\.contentId))
             return missing.isEmpty ? nil : "An image in the text did not reach the server. Delete it and add it again."
@@ -854,8 +872,8 @@ final class ComposeModel {
             }
             if let reason = obstacle() { return await fail(reason) }
             var message = mail
-            if !overdue.isEmpty, message.providerDraftId != nil || timed, let draftId, let service = app.service {
-                try await findOverdue(in: draftId, service)
+            if message.providerDraftId != nil || timed, let draftId, let service = app.service {
+                try await compare(with: draftId, service)
                 if let reason = obstacle() { return await fail(reason) }
             }
             let reopen = { [self] in

@@ -10,7 +10,8 @@ func at(_ name: String) -> String { "\(name)@example.com" }
 /// Keeps one draft with its files as the server does.
 private final class DraftServer: @unchecked Sendable {
     enum Trouble { case none, away, loses, refuses, late }
-    struct Stored { var id = "", name: String, size = 1; var contentId: String? = nil }
+    /// `textName` is what the draft's text answer calls it, when that is not the name in its list of files.
+    struct Stored { var id = "", name: String, size = 1; var contentId: String? = nil, textName: String? = nil }
     private let lock = NSLock()
     private var stored: [Stored]
     private var trouble = Trouble.none
@@ -20,20 +21,27 @@ private final class DraftServer: @unchecked Sendable {
     /// What the list of files says of a size beyond what the draft says.
     private let drift: Int
     private let html: String
+    /// Files inside an attached email. The text answer names them, and the list does not.
+    private let inside: [Stored]
 
     /// A draft that is there already, made in another app, holds files.
-    init(ownIds: Bool = false, holding files: [Stored] = [], html: String = "Hi", drift: Int = 0) {
-        (self.ownIds, self.html, self.drift, exists) = (ownIds, html, drift, !files.isEmpty)
+    init(ownIds: Bool = false, holding files: [Stored] = [], inside: [Stored] = [], html: String = "Hi", drift: Int = 0) {
+        (self.ownIds, self.inside, self.html, self.drift, exists) = (ownIds, inside, html, drift, !files.isEmpty)
         number = files.isEmpty ? 0 : 1
-        stored = files.enumerated().map { .init(id: "f\($0)", name: $1.name, size: $1.size, contentId: $1.contentId) }
+        stored = files.enumerated().map { .init(id: "f\($0)", name: $1.name, size: $1.size, contentId: $1.contentId, textName: $1.textName) }
     }
 
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
     var sizes: [Int] { lock.withLock { stored.map(\.size) } }
     var hasDraft: Bool { lock.withLock { exists } }
-    private var late: [Stored] = []
-    /// Files whose upload was given up arrive after all.
-    func finish() { lock.withLock { (stored, late) = (stored + late, []) } }
+    private var late: (before: [Stored], file: Stored)?
+    /// The file whose upload was given up arrives after all. Gmail then gets the whole draft as it was when that upload began.
+    func finish() {
+        lock.withLock {
+            if let late { stored = (ownIds ? stored : late.before) + [late.file] }
+            late = nil
+        }
+    }
     /// What goes wrong with files from now on. `loses` does the work and drops the answer, `late` does it at `finish`. `away` is for everything.
     func set(_ trouble: Trouble) { lock.withLock { self.trouble = trouble } }
     /// Another mail app deletes the draft.
@@ -48,7 +56,7 @@ private final class DraftServer: @unchecked Sendable {
             // Only a question about the draft says that it is missing. A change is just refused.
             let gone = method == "GET" ? (404, #"{"error":"Draft not found.","code":"DRAFT_NOT_FOUND"}"#) : (400, #"{"error":"Could not find this draft.","isKnownError":true}"#)
             if last == "drafts" {
-                if method == "GET" { return exists ? (200, #"{"draftId":"d\#(number)","from":"","to":"\#(at("friend"))","cc":"","bcc":"","subject":"S","html":"\#(html)","attachments":[\#(list(extra: 0))]}"#) : gone }
+                if method == "GET" { return exists ? (200, #"{"draftId":"d\#(number)","from":"","to":"\#(at("friend"))","cc":"","bcc":"","subject":"S","html":"\#(html)","attachments":[\#(texts)]}"#) : gone }
                 if !exists { (number, exists) = (number + 1, true) }
                 return saved
             }
@@ -60,13 +68,13 @@ private final class DraftServer: @unchecked Sendable {
                 stored.removeAll { $0.id == id }
                 let file = Stored(id: id, name: query["filename"]!, size: Int(query["size"]!)!, contentId: query["contentId"])
                 if trouble == .late {
-                    late.append(file)
+                    late = (stored, file)
                     return nil
                 }
                 stored.append(file)
                 return trouble == .loses ? nil : (200, #"{"attachmentId":"\#(id)"}"#)
             }
-            if last == "attachments" { return (200, #"{"attachments":[\#(list(extra: drift))]}"#) }
+            if last == "attachments" { return (200, #"{"attachments":[\#(list)]}"#) }
             if parts.contains("attachments"), method == "DELETE" {
                 if trouble == .refuses { return (500, #"{"error":"Not now."}"#) }
                 guard ownIds || stored.contains(where: { $0.id == last }) else { return (400, #"{"error":"This file is no longer on the draft.","isKnownError":true}"#) }
@@ -79,9 +87,13 @@ private final class DraftServer: @unchecked Sendable {
     }
 
     private var saved: (Int, String) { (200, #"{"draftId":"d\#(number)","messageId":"m\#(number)"}"#) }
-    private func list(extra: Int) -> String {
-        stored.map { #"{"id":"\#($0.id)","attachmentId":"\#($0.id)","filename":"\#($0.name)","mimeType":"image/png","size":\#($0.size + extra),"inline":\#($0.contentId != nil),"contentId":\#($0.contentId.map { "\"\($0)\"" } ?? "null")}"# }.joined(separator: ",")
+    private var texts: String {
+        (stored + inside).map { #"{"attachmentId":"\#($0.id)","filename":"\#($0.textName ?? $0.name)","mimeType":"image/png","size":\#($0.size),"inline":\#($0.contentId != nil)\#(Self.id($0))}"# }.joined(separator: ",")
     }
+    private var list: String {
+        stored.map { #"{"id":"\#($0.id)","filename":"\#($0.name)","mimeType":"image/png","size":\#($0.size + drift),"disposition":"\#($0.contentId == nil ? "attachment" : "inline")"\#(Self.id($0))}"# }.joined(separator: ",")
+    }
+    private static func id(_ file: Stored) -> String { file.contentId.map { #","contentId":"\#($0)""# } ?? "" }
     /// A picture that is text, since answers are text here.
     private static let picture = #"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>"#
 }
@@ -140,7 +152,7 @@ private final class DraftServer: @unchecked Sendable {
     }
 
     private let draftSaved: StubServer.Answer = { method, path in
-        method == "DELETE" || path.hasSuffix("drafts") || path.hasSuffix("/d1") || path.hasSuffix("attachments") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
+        method == "DELETE" || path.hasSuffix("drafts") || path.hasSuffix("/d1") || path.hasSuffix("attachments") ? (200, #"{"draftId":"d1","messageId":"m1","attachments":[]}"#) : (404, "{}")
     }
     private var removed: [String] { StubServer.requests(host).filter { $0.hasPrefix("DELETE") } }
 
@@ -450,7 +462,8 @@ private final class DraftServer: @unchecked Sendable {
         let signed = #"<table><tr><td><img src=\"https://x/logo.png\">Ada</td></tr></table>"#
         let model = ComposeModel(app: try await app { method, path in
             path.hasSuffix("signature") ? (200, #"{"signatureHtml":"\#(signed)"}"#) : path.hasSuffix("send-as") ? (200, #"{"addresses":[]}"#)
-                : path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"<div>Hello</div><br>\#(signed)\#(quote)","attachments":[]}"#) : (404, "{}")
+                : path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"<div>Hello</div><br>\#(signed)\#(quote)","attachments":[]}"#)
+                : path.hasSuffix("attachments") ? (200, #"{"attachments":[]}"#) : (404, "{}")
         })
         await model.open(ComposeRequest(kind: .draft, message: try await message()))
         #expect(model.text.string == "Hello" && model.signature == signed.replacingOccurrences(of: "\\", with: ""))
@@ -505,6 +518,7 @@ private final class DraftServer: @unchecked Sendable {
         let app = try await app { [draftSaved] method, path in
             path.hasSuffix("signature") ? (200, #"{"signatureHtml":"\#(signed)"}"#) : path.hasSuffix("send-as") ? (200, #"{"addresses":[]}"#)
                 : path.hasSuffix("attachment-content") ? (200, "x")
+                : path.hasSuffix("attachments") ? (200, #"{"attachments":[{"id":"1","filename":"a.png","mimeType":"image/png","size":1,"disposition":"inline","contentId":"pic"},{"id":"2","filename":"logo.png","mimeType":"image/png","size":1,"disposition":"inline","contentId":"logo"}]}"#)
                 : path.hasSuffix("drafts") && method == "GET" ? (200, #"{"draftId":"d1","from":"","to":"\#(at("friend"))","cc":"","bcc":"","subject":"S","html":"Hi<br>\#(signed)","attachments":[{"attachmentId":"x","filename":"a.png","mimeType":"image/png","size":1,"inline":true,"contentId":"pic"},{"attachmentId":"y","filename":"logo.png","mimeType":"image/png","size":1,"inline":true,"contentId":"logo"}]}"#)
                 : draftSaved(method, path)
         }
@@ -627,6 +641,18 @@ private final class DraftServer: @unchecked Sendable {
     }
     /// What the user is told.
     private func says(_ app: AppModel, _ text: String) -> Bool { app.toast?.text.contains(text) == true }
+    /// A message with one draft as 0.2.0 would have kept it.
+    private func reopened(_ app: AppModel, files: [[String: Any]]) async throws -> ComposeModel {
+        let first = try await open(app)
+        first.subject = "Newer"
+        first.keep()
+        let kept = try #require(try await unsent().first), model = ComposeModel(app: app)
+        var content = try #require(try JSONSerialization.jsonObject(with: kept.content) as? [String: Any])
+        (content["files"], content["pictures"]) = (files, nil)
+        await model.open(ComposeRequest(kept: KeptMessage(id: kept.id, accountId: kept.accountId, subject: kept.subject, content: try JSONSerialization.data(withJSONObject: content))))
+        try #require(model.ready)
+        return model
+    }
     private var uploads: Int { StubServer.requests(host).filter { $0 == "POST attachments" }.count }
     private func queued() async throws -> JSON? {
         try await db.nextOperation(account: "a").map { try JSONDecoder().decode(JSON.self, from: $0.payload)["intent"] }
@@ -718,13 +744,18 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.attached.map(\.name) == ["a", "b"])
     }
 
-    /// Two of that name, and neither has the size. Nobody can say which one to take.
+    /// 0.2.0 kept no ids of files. Two have that name, and neither has the size, so nobody can say which one to take.
     @Test func aFileThatCouldBeEitherOfTwoIsNotGuessed() async throws {
         let server = DraftServer(holding: [.init(name: "a", size: 1), .init(name: "a", size: 2), .init(name: "b", size: 3)], drift: 10)
-        let app = try await app(server.answer), model = try await open(app)
+        let app = try await app(server.answer)
+        let model = try await reopened(app, files: [["name": "a", "size": 1], ["name": "a", "size": 2], ["name": "b", "size": 3]])
+        for _ in 0..<2 {
+            #expect(await !model.send())
+            #expect(server.files == ["a", "a", "b"] && says(app, "a is not attached yet"))
+        }
         model.remove(model.attached[0])
         #expect(await !model.send())
-        #expect(server.files == ["a", "a", "b"] && says(app, "a, which you removed"))
+        #expect(server.files == ["a", "a", "b"] && says(app, "The draft has more than one file of this name."))
     }
 
     /// The window closes without a connection, or Nolla quits, and the message is opened again with or without one.
@@ -884,7 +915,7 @@ private final class DraftServer: @unchecked Sendable {
         model.remove(model.attached[1])
         server.set(.none)
         #expect(await !model.send())
-        #expect(says(app, "wrong, which you removed, is still in the draft"))
+        #expect(says(app, "wrong is in the draft and not in this message"))
         #expect(try await queued() == nil)
         #expect(await model.send())
         #expect(server.files == ["keep"])
@@ -949,6 +980,73 @@ private final class DraftServer: @unchecked Sendable {
         model.attach(Data([1]), name: "a", type: "application/pdf")
         try await arrived(model)
         #expect(model.attached.first?.trouble == "Your session has ended. Sign in again.")
+    }
+
+    /// The draft's text answer calls a file without a name nothing, and names what is inside an attached email. Only its list tells
+    /// what can be removed.
+    @Test func aFileWithoutANameLeavesAnOpenedDraft() async throws {
+        let server = DraftServer(holding: [.init(name: "attachment", textName: ""), .init(name: "mail.eml")], inside: [.init(name: "inner.pdf")])
+        let model = try await open(try await app(server.answer))
+        #expect(model.attached.map(\.name) == ["attachment", "mail.eml"])
+        model.remove(model.attached[0])
+        #expect(await model.send())
+        #expect(server.files == ["mail.eml"])
+    }
+
+    /// An upload that was given up is finished late, and Gmail then gets the draft as it was before the newest file.
+    @Test func aStoredFileThatVanishesFromTheDraftIsMissed() async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            if method == "PUT" { server.finish() }
+            return server.answer(method, path)
+        }
+        let model = await written(app)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        try await arrived(model)
+        server.set(.late)
+        model.attach(Data([1]), name: "wrong", type: "application/pdf")
+        try await arrived(model)
+        model.remove(model.attached[1])
+        server.set(.none)
+        model.attach(Data([1]), name: "newest", type: "application/pdf")
+        try await arrived(model)
+        #expect(server.files == ["keep", "newest"])
+        #expect(await !model.send())
+        #expect(server.files == ["keep", "wrong"] && says(app, "newest is not attached yet: It is no longer in the draft."))
+        // Its bytes are gone, which is said once.
+        #expect(await !model.send())
+        #expect(says(app, "newest is not in this message"))
+        #expect(try await queued() == nil)
+        #expect(await model.send())
+        #expect(server.files == ["keep"])
+    }
+
+    /// Nolla quits, and nothing in the kept message speaks of the file that was removed.
+    @Test func aRemovedFileThatArrivesAfterAQuitDoesNotGoAlong() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        try await arrived(model)
+        server.set(.late)
+        model.attach(Data([1]), name: "wrong", type: "application/pdf")
+        try await arrived(model)
+        model.remove(model.attached[1])
+        model.close(saving: false)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(10)) }
+        model.keep()
+        server.set(.none)
+        let again = try await reopened(app)
+        server.finish()
+        #expect(await !again.send())
+        #expect(says(app, "wrong is in the draft and not in this message"))
+        #expect(await again.send())
+        #expect(server.files == ["keep"])
+    }
+
+    /// Messages kept by 0.2.0 have no ids to compare.
+    @Test func aMessageWithoutIdsIsComparedByNameAndSize() async throws {
+        let server = DraftServer(holding: [.init(name: "a", size: 1), .init(name: "a", size: 2)])
+        let model = try await reopened(try await app(server.answer), files: [["name": "a", "size": 1], ["name": "a", "size": 2]])
+        #expect(await model.send())
+        #expect(server.files == ["a", "a"] && removed.isEmpty)
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.

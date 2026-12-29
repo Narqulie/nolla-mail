@@ -242,7 +242,12 @@ public final class MailService: Sendable {
     func wake(_ account: String) async { await engines.all[account]?.wake(check: true) }
 
     /// A file as the draft in the mailbox has it.
-    public struct DraftFile: Decodable, Sendable { public var id, filename: String; public var size: Int; public var contentId: String? }
+    public struct DraftFile: Decodable, Sendable {
+        public var id, filename, mimeType: String
+        public var size: Int
+        public var disposition: String
+        public var contentId: String?
+    }
 
     public func draftFiles(_ draft: String, account: String) async throws -> [DraftFile] {
         struct Files: Decodable { var attachments: [DraftFile] }
