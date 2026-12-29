@@ -30,6 +30,7 @@ private final class DraftServer: @unchecked Sendable {
 
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
     var sizes: [Int] { lock.withLock { stored.map(\.size) } }
+    var hasDraft: Bool { lock.withLock { exists } }
     /// What goes wrong with files from now on. `loses` does the work and drops the answer. `away` is for everything.
     func set(_ trouble: Trouble) { lock.withLock { self.trouble = trouble } }
     /// Another mail app deletes the draft.
@@ -571,6 +572,34 @@ private final class DraftServer: @unchecked Sendable {
         away = false
         let again = try await reopened(app)
         #expect(again.sender.email == at("alias") && again.signature == "<p>Signed</p>")
+    }
+
+    /// The draft was gone, and the message moves on while the next one is being made. That one must not stay behind.
+    @Test func aSecondDraftDoesNotStayInTheFirstAccount() async throws {
+        let first = DraftServer(), second = DraftServer(), moved = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var made = 0
+        let model = await written(try await twoAccounts { method, path in
+            guard StubServer.account == "a" else { return second.answer(method, path) }
+            if method == "POST", path.hasSuffix("drafts") {
+                made += 1
+                if made == 2 { moved.wait() }
+            }
+            return first.answer(method, path)
+        })
+        try await model.save()
+        first.deleteDraft()
+        model.subject = "Changed"
+        let saving = Task { try? await model.save() }
+        for _ in 0..<100 where made < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        model.sender = .init(accountId: "b", email: at("b"))
+        moved.signal()
+        await saving.value
+        try await model.save()
+        for _ in 0..<100 where first.hasDraft { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!first.hasDraft && second.hasDraft)
+        #expect(await model.send())
+        #expect(try await queued() == nil)
+        #expect(try await db.nextOperation(account: "b") != nil)
     }
 
     // MARK: Files of a message

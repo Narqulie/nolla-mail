@@ -463,7 +463,12 @@ final class ComposeModel {
             keptImages = []
             write()
             try? database?.forget(old)
-            saved = try await service.saveDraft(mail, id: nil, account: accountId)
+            let session = sessionId
+            saved = try await service.saveDraft(mail, id: nil, account: account)
+            guard session == sessionId else {
+                if let saved { try await service.discardDraft(saved.draftId, account: account) }
+                return
+            }
         }
         draftId = saved?.draftId
         if let id = saved?.messageId { draftMessageIds.insert(id) }
