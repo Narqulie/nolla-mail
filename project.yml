@@ -34,8 +34,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.narqulie.nolla
-        MARKETING_VERSION: 0.2.1
-        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: 0.2.2
+        CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: 6.0
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         TARGETED_DEVICE_FAMILY: 1
