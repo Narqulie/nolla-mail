@@ -760,12 +760,10 @@ final class ComposeModel {
         guard !all.isEmpty else { return fail("Add a recipient first.") }
         if let wrong = all.first(where: { !Address.isValid($0) }) { return fail("“\(wrong)” is not a complete email address.") }
         if !despiteWarning, mayBeWrongSender {
-            warning = "Your other addresses could not be loaded, so this goes out from \(sender.email)."
-            return false
+            return question("Your other addresses could not be loaded, so this goes out from \(sender.email).")
         }
         if !despiteWarning, let found = SendWarning.find(in: subject + "\n" + text.string, hasFiles: !attached.isEmpty) {
-            warning = found
-            return false
+            return question(found)
         }
         if let sendAt, sendAt < .now { return fail("The time to send has passed. Choose a new one.") }
         if let remindAt, remindAt <= sendAt ?? .now { return fail("The reminder has to come after the message is sent.") }
@@ -843,7 +841,15 @@ final class ComposeModel {
     }
 
     private func fail(_ text: String) -> Bool {
-        app.show(Toast(text: text, isError: true))
+        // The user has closed the window and believes that the message went out.
+        app.show(Toast(text: closed ? "“\(title)” was not sent. It is in Drafts. \(text)" : text, isError: true))
+        return false
+    }
+
+    /// Asks before sending, in the window if there still is one.
+    private func question(_ text: String) -> Bool {
+        guard !closed else { return fail(text) }
+        warning = text
         return false
     }
 }

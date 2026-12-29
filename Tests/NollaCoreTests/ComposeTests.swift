@@ -537,6 +537,26 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await queued()?["from"].string == at("main"))
     }
 
+    /// The window is closed while Send still asks where replies go. Nobody would see a question in it.
+    @Test func aSendThatStopsAfterItsWindowClosedSaysSo() async throws {
+        let answer = DispatchSemaphore(value: 0), server = DraftServer()
+        let app = try await app { method, path in
+            guard path.hasSuffix("/api/threads/t") else { return server.answer(method, path) }
+            answer.wait()
+            return (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
+        model.text = NSAttributedString(string: "See the attached file", attributes: RichText.base)
+        let sending = Task { await model.send() }
+        for _ in 0..<100 where !model.sending { try await Task.sleep(for: .milliseconds(10)) }
+        model.close(saving: true)
+        answer.signal()
+        #expect(await !sending.value)
+        #expect(model.warning == nil && says(app, "It is in Drafts"))
+        #expect(try await queued() == nil)
+    }
+
     // MARK: Files of a message
 
     private func open(_ app: AppModel) async throws -> ComposeModel {
