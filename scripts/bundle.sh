@@ -3,7 +3,7 @@
 # SIGN_ID picks the codesign identity. A stable one keeps Keychain access between builds; "-" signs ad hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=${VERSION:-0.2.3}
+VERSION=${VERSION:-0.2.4}
 CONFIG=${CONFIG:-release}
 SIGN_ID=${SIGN_ID:-Apple Development}
 swift build -c "$CONFIG" --product Nolla
