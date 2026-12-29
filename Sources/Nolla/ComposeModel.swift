@@ -356,6 +356,10 @@ final class ComposeModel {
         guard ready, changed else { return }
         dirty = true
         note = ""
+        saveSoon()
+    }
+
+    private func saveSoon() {
         saveTimer?.cancel()
         saveTimer = Task {
             try? await Task.sleep(for: .milliseconds(500))
@@ -663,7 +667,7 @@ final class ComposeModel {
         lastSave = Task {
             _ = try? await previous?.value
             settling = false
-            guard let service = app.service else { return }
+            guard let service = app.service else { return report(MailError.signedOut, about: entries.first { $0.state != .stored }) }
             do {
                 if draftId == nil, !isSettled { try await store(service) }
             } catch {
@@ -692,7 +696,8 @@ final class ComposeModel {
         for index in entries.indices where entries[index].state != .stored { entries[index].trouble = error.localizedDescription }
         // What the window does not list is mentioned when it matters, by Send.
         if entries[index].state != .unwanted, lossNotice == nil || app.toast?.id != lossNotice { app.show(Toast(text: "\(entries[index].name) is not attached yet: \(error.localizedDescription)", isError: true)) }
-        keep()
+        // Signing out can have erased what was on this device.
+        if app.service != nil { keep() }
     }
 
     private func upload(_ file: File, to draft: String, in place: Place, _ service: MailService) async throws {
@@ -788,7 +793,11 @@ final class ComposeModel {
     func send(despiteWarning: Bool = false, unattended: Bool = false) async -> Bool {
         guard ready, !sending, !(unattended && !lost.isEmpty) else { return false }
         sending = true
-        defer { sending = false }
+        defer {
+            sending = false
+            // It stopped the timer, and the message is still here.
+            if dirty, !closed { saveSoon() }
+        }
         let known = to
         let limit = Task { [replyAddress, patience] in
             try await Task.sleep(for: patience)
@@ -799,18 +808,18 @@ final class ComposeModel {
         replyAddress = nil
         note = ""
         limit.cancel()
-        guard to == known else { return fail("The sender wants replies at \(to). Check the address, and send again.") }
+        guard to == known else { return await fail("The sender wants replies at \(to). Check the address, and send again.") }
         let all = Address.list(to) + Address.list(cc) + Address.list(bcc)
-        guard !all.isEmpty else { return fail("Add a recipient first.") }
-        if let wrong = all.first(where: { !Address.isValid($0) }) { return fail("“\(wrong)” is not a complete email address.") }
+        guard !all.isEmpty else { return await fail("Add a recipient first.") }
+        if let wrong = all.first(where: { !Address.isValid($0) }) { return await fail("“\(wrong)” is not a complete email address.") }
         if !despiteWarning, mayBeWrongSender {
-            return question("Your other addresses could not be loaded, so this goes out from \(sender.email).")
+            return await question("Your other addresses could not be loaded, so this goes out from \(sender.email).")
         }
         if !despiteWarning, let found = SendWarning.find(in: subject + "\n" + text.string, hasFiles: !attached.isEmpty) {
-            return question(found)
+            return await question(found)
         }
-        if let sendAt, sendAt < .now { return fail("The time to send has passed. Choose a new one.") }
-        if let remindAt, remindAt <= sendAt ?? .now { return fail("The reminder has to come after the message is sent.") }
+        if let sendAt, sendAt < .now { return await fail("The time to send has passed. Choose a new one.") }
+        if let remindAt, remindAt <= sendAt ?? .now { return await fail("The reminder has to come after the message is sent.") }
         matchPictures()
         settle()
         saveTimer?.cancel()
@@ -837,17 +846,17 @@ final class ComposeModel {
             if draftId != nil || timed { dirty = true }
             _ = try? await lastSave?.value
             guard !(unattended && !lost.isEmpty) else { return false }
-            if let reason = obstacle() { return fail(reason) }
+            if let reason = obstacle() { return await fail(reason) }
             if draftId != nil || timed {
                 do { try await save() } catch where !timed && files.isEmpty && request.kind != .draft && Self.isAway(error) {
                     // The message carries all of itself, so it can wait in the queue. The server then removes the draft.
                 }
             }
-            if let reason = obstacle() { return fail(reason) }
+            if let reason = obstacle() { return await fail(reason) }
             var message = mail
             if !overdue.isEmpty, message.providerDraftId != nil || timed, let draftId, let service = app.service {
                 try await findOverdue(in: draftId, service)
-                if let reason = obstacle() { return fail(reason) }
+                if let reason = obstacle() { return await fail(reason) }
             }
             let reopen = { [self] in
                 var again = request
@@ -890,15 +899,20 @@ final class ComposeModel {
         if case MailError.paused = error { true } else { error is URLError }
     }
 
-    private func fail(_ text: String) -> Bool {
-        // The user has closed the window and believes that the message went out.
-        app.show(Toast(text: closed ? "“\(title)” was not sent. It is in Drafts. \(text)" : text, isError: true))
+    private func fail(_ text: String) async -> Bool {
+        var text = text
+        if closed {
+            // The user has closed the window and believes that the message went out.
+            _ = try? await lastSave?.value
+            text = "“\(title)” was not sent. It is \(dirty || !isSettled ? "under Not Sent on this device" : "in Drafts"). \(text)"
+        }
+        app.show(Toast(text: text, isError: true))
         return false
     }
 
     /// Asks before sending, in the window if there still is one.
-    private func question(_ text: String) -> Bool {
-        guard !closed else { return fail(text) }
+    private func question(_ text: String) async -> Bool {
+        guard !closed else { return await fail(text) }
         warning = text
         return false
     }

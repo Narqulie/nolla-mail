@@ -547,7 +547,7 @@ private final class DraftServer: @unchecked Sendable {
     }
 
     /// The window is closed while Send still asks where replies go. Nobody would see a question in it.
-    @Test func aSendThatStopsAfterItsWindowClosedSaysSo() async throws {
+    @Test(arguments: [false, true]) func aSendThatStopsAfterItsWindowClosedSaysSo(offline: Bool) async throws {
         let answer = DispatchSemaphore(value: 0), server = DraftServer()
         let app = try await app { method, path in
             guard path.hasSuffix("/api/threads/t") else { return server.answer(method, path) }
@@ -559,10 +559,11 @@ private final class DraftServer: @unchecked Sendable {
         model.text = NSAttributedString(string: "See the attached file", attributes: RichText.base)
         let sending = Task { await model.send() }
         for _ in 0..<100 where !model.sending { try await Task.sleep(for: .milliseconds(10)) }
+        if offline { server.set(.away) }
         model.close(saving: true)
         answer.signal()
         #expect(await !sending.value)
-        #expect(model.warning == nil && says(app, "It is in Drafts"))
+        #expect(model.warning == nil && says(app, offline ? "It is under Not Sent on this device" : "It is in Drafts"))
         #expect(try await queued() == nil)
     }
 
@@ -926,6 +927,28 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await unsent().first?.content == kept.content)
         wait.signal()
         await loading.value
+    }
+
+    /// Send stops the timer that saves the draft. When the message stays, so does the need to save it.
+    @Test func aRefusedSendIsStillSaved() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer))
+        try await model.save()
+        server.set(.refuses)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.subject = "Newer"
+        #expect(await !model.send())
+        for _ in 0..<150 where StubServer.sent(host, to: "PUT d1").isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(StubServer.sent(host, to: "PUT d1").last?["content"]["subject"].string == "Newer")
+    }
+
+    /// Nobody can take the file any more, so it must not look as if it were on its way.
+    @Test func aFileAttachedAfterSigningOutSaysWhy() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        await app.signOut(erase: false)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        #expect(model.attached.first?.trouble == "Your session has ended. Sign in again.")
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
