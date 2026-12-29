@@ -449,6 +449,23 @@ private final class Events: @unchecked Sendable {
         #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
     }
 
+    /// One message the server cannot read, and a clock that was set back. Neither may keep the engine at the same five messages.
+    @Test(arguments: [0, 86_400_000]) func theTrashIsAskedForOnce(ahead: Int64) async throws {
+        let known = #"[{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"m"},"fields":{"receivedAtMs":1,"roles":["trash"]}}]"#
+        try await db.pool.write { [db] in
+            try db.apply(try JSONDecoder().decode([ProviderChange].self, from: Data(known.utf8)), bodies: [], account: "a", in: $0)
+            try $0.execute(sql: "UPDATE message SET syncedAt = 1; UPDATE stream SET kind = 'account', scanned = 1, scanStarted = ?", arguments: [MailDatabase.nowMs + ahead])
+        }
+        let engine = engine { _, path in
+            if path.hasSuffix("scopes") { return (200, #"{"scopes":[],"nextPage":null}"#) }
+            guard path.hasSuffix("hydration") else { return (200, Self.noChanges) }
+            return ahead == 0 ? (500, "{}") : (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#)
+        }
+        for _ in 0..<8 { _ = try? await engine.step() }
+        #expect(StubServer.requests(host).filter { $0 == "POST hydration" }.count == 1)
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message") } == 1)
+    }
+
     @Test func aLongListingStaysWithinItsShare() async throws {
         nonisolated(unsafe) var pages = 0
         let made = try await requests(minutes: 10) { _, path in

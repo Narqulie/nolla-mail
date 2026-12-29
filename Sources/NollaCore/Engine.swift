@@ -360,19 +360,33 @@ public actor Engine {
                 """, arguments: [id, Self.pageSize / 2])
         }
         guard !ids.isEmpty else { return false }
-        // The server asks Gmail twice for a message that is not there.
-        let result: HydrationResult = try await mail("hydration", units: ids.count * 2 * Self.unitsPerMessage, [
-            "session": session, "purpose": "metadata", "keys": ids.map { ["accountId": id, "messageId": $0] },
-        ])
-        let gone = Set(result.unresolved.filter(\.isGone).map(\.key.messageId))
+        /// The next listing asks again. The clock can have been set back since the last one began.
+        @Sendable func markAsked(_ db: Database) throws {
+            for key in ids {
+                try db.execute(sql: """
+                    UPDATE message SET syncedAt = MAX(?, (SELECT MAX(scanStarted) FROM stream WHERE accountId = message.accountId)) WHERE accountId = ? AND id = ?
+                    """, arguments: [MailDatabase.nowMs, id, key])
+            }
+        }
+        let result: HydrationResult
+        do {
+            // The server asks Gmail twice for a message that is not there.
+            result = try await mail("hydration", units: ids.count * 2 * Self.unitsPerMessage, [
+                "session": session, "purpose": "metadata", "keys": ids.map { ["accountId": id, "messageId": $0] },
+            ])
+        } catch let error as MailError {
+            // One message the server cannot read must not make the mailbox rest again and again, which holds up new mail.
+            switch error {
+            case .signedOut, .reconnectAccount: break
+            default: try await database.pool.write(markAsked)
+            }
+            throw error
+        }
+        let gone = result.unresolved.filter(\.isGone).map(\.key.messageId)
         try await database.pool.write { db in
             try database.apply(result.changes, bodies: [], account: id, in: db)
-            for key in ids {
-                // Without a verdict it stays, and is asked for again after the next listing.
-                if gone.contains(key) { try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND id = ?", arguments: [id, key]) } else {
-                    try db.execute(sql: "UPDATE message SET syncedAt = ? WHERE accountId = ? AND id = ?", arguments: [MailDatabase.nowMs, id, key])
-                }
-            }
+            try markAsked(db)
+            for key in gone { try db.execute(sql: "DELETE FROM message WHERE accountId = ? AND id = ?", arguments: [id, key]) }
         }
         return true
     }

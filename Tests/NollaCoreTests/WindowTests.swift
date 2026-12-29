@@ -182,6 +182,24 @@ import Testing
         await app.service?.stop()
     }
 
+    @Test func aSearchEndsWithItsWindowAndStartsAgainWithIt() async throws {
+        try await app.service?.startOffline()
+        let window = WindowModel(app: app)
+        window.start()
+        window.searchText = "words"
+        for _ in 0..<100 where !window.searchingServer { try await Task.sleep(for: .milliseconds(20)) }
+        window.stop()
+        #expect(!window.searchingServer)
+        // What was already on its way still arrives.
+        try await Task.sleep(for: .milliseconds(200))
+        let asked = StubServer.requests(host).filter { $0 == "GET threads" }.count
+        window.start()
+        for _ in 0..<100 where StubServer.requests(host).filter({ $0 == "GET threads" }).count == asked || window.searchingServer { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!window.searchingServer && StubServer.requests(host).filter { $0 == "GET threads" }.count > asked)
+        window.stop()
+        await app.service?.stop()
+    }
+
     /// The two questions to the server do not cancel each other, and one that failed is asked again.
     @Test func aSearchAndTheTrashAskTheServerApart() async throws {
         nonisolated(unsafe) var away = true

@@ -348,14 +348,15 @@ final class WindowModel {
 
     /// The window is closed. Left alone, its tasks would go on following the database.
     func stop() {
-        (stopped, made) = (true, nil)
+        (stopped, made, search) = (true, nil, nil)
         for task in [listTask, countTask, searchTask, readTask] { task?.cancel() }
     }
 
     /// The window is on screen, for the first time or again.
     func start() {
         stopped = false
-        observe()
+        // Closing ended the search before its answer.
+        if isSearching { searchChanged() } else { observe() }
     }
 
     func loadMore() {
