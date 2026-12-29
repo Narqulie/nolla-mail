@@ -190,7 +190,8 @@ struct TabStrip: View {
     @State private var overflows = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private struct Hidden: Equatable { var before = 0.0, after = 0.0 }
+    /// `over` is by how much the strip is too wide, below zero when there is room left.
+    private struct Hidden: Equatable { var before = 0.0, after = 0.0, over = 0.0 }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -244,11 +245,12 @@ struct TabStrip: View {
             }
             .scrollIndicators(.never)
             .onScrollGeometryChange(for: Hidden.self) { place in
-                Hidden(before: max(0, place.contentOffset.x), after: max(0, place.contentSize.width - place.containerSize.width - place.contentOffset.x))
+                let over = place.contentSize.width - place.containerSize.width
+                return Hidden(before: max(0, place.contentOffset.x), after: max(0, over - place.contentOffset.x), over: over)
             } action: { _, new in
                 hidden = new
                 // The button and the plus differ by four points in width. Without them the strip could change back and forth.
-                overflows = new.before + new.after + (overflows ? 4 : 0) > 1
+                overflows = new.over + (overflows ? 4 : 0) > 1
             }
             // Fades where there is more, so that no name is cut in the middle.
             .mask {

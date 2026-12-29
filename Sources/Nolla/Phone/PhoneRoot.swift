@@ -138,7 +138,6 @@ private struct Mailboxes: View {
 private struct PhoneList: View {
     @Bindable var model: WindowModel
     @Environment(AppModel.self) private var app
-    @State private var refreshing = false
 
     private static let batch: [MailAction] = [.archive, .trash, .toggleRead, .snooze]
 
@@ -148,12 +147,7 @@ private struct PhoneList: View {
         }
         .washed()
         .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
-        .refreshable {
-            refreshing = true
-            await app.service?.catchUp(within: 15)
-            refreshing = false
-        }
-        .environment(\.refreshing, refreshing)
+        .refreshable { await app.service?.catchUp(within: 15) }
         .navigationTitle(model.title)
         .navigationSubtitle(status)
         .navigationBarTitleDisplayMode(.inline)

@@ -77,12 +77,13 @@ extension View {
     /// What stands above a list and stays there. The list ends below it and its rows fade out at that edge. Under the bar
     /// they would get the system's blur, which can stay stretched far over the list (iOS 27.2), and the sign of a refresh
     /// would turn on top of the tabs.
+    /// Each has a point of space above it. A scroll view that touches the title is given the title's height as an inset
+    /// while the screen slides in. The tabs kept it, and their names were out of sight below their own edge.
     func topBar(@ViewBuilder _ bar: () -> some View) -> some View {
         VStack(spacing: 0) {
-            bar()
-            // Without the point of space a list with nothing above it would still reach under the title.
+            bar().padding(.top, 1)
             mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black }.ignoresSafeArea(edges: .bottom) }
-                .padding(.top, 1).modifier(RefreshSign())
+                .padding(.top, 1)
         }
         // The tabs are a scroll view under the title and have a blur of their own.
         .scrollEdgeEffectHidden(true, for: .top)
@@ -91,20 +92,6 @@ extension View {
     func panel(width: CGFloat) -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.top, 12).padding(.horizontal, 8)
             .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-    }
-}
-
-extension EnvironmentValues { @Entry var refreshing = false }
-
-/// Turns above a list that is being refreshed. The system draws its own only in a list that reaches up to the title.
-private struct RefreshSign: ViewModifier {
-    @Environment(\.refreshing) private var refreshing
-    func body(content: Content) -> some View {
-        VStack(spacing: 0) {
-            if refreshing { ProgressView().padding(.vertical, 10).transition(.opacity) }
-            content
-        }
-        .animation(.default, value: refreshing)
     }
 }
 
