@@ -1401,6 +1401,77 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await queued() != nil)
     }
 
+    /// The file could not be taken out before the message went. When the message comes back, that is still to be done.
+    @Test(arguments: [false, true]) func aRemovedFileStaysRemovedWhenTheMessageComesBack(fromItsCard: Bool) async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            method == "DELETE" && !path.contains("drafts") ? (200, #"{"status":"cancelled"}"#) : server.answer(method, path)
+        }
+        var model = await written(app)
+        model.attach(Data([1]), name: "a.pdf", type: "application/pdf")
+        try await arrived(model)
+        server.set(.away)
+        model.remove(model.attached[0])
+        #expect(await model.send())
+        #expect(server.files == ["a.pdf"])
+        if fromItsCard {
+            let kept = try #require(try await linked().first)
+            model = ComposeModel(app: app)
+            await model.open(ComposeRequest(kept: kept))
+        } else {
+            app.undo()
+            for _ in 0..<100 where !ComposeModel.undone.values.contains(where: { $0 === model }) { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        server.set(.none)
+        model.close(saving: true)
+        for _ in 0..<100 where !server.files.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(server.files.isEmpty && server.hasDraft)
+    }
+
+    /// The window closes while Send still saves, and the removed file leaves the draft only after the message is out. The copy
+    /// of the message has to stay, since the server can refuse it, and the draft is left alone.
+    @Test(arguments: [false, true]) func closingDuringSendLeavesTheCopy(draftGoes: Bool) async throws {
+        let server = DraftServer(), put = DispatchSemaphore(value: 0), look = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var holdsLook = false, looks = 0, saves = 0
+        let app = try await app { method, path in
+            if method == "PUT" {
+                saves += 1
+                if saves == 1 { put.wait() }
+            }
+            if method == "GET", path.hasSuffix("attachments"), holdsLook {
+                looks += 1
+                look.wait()
+            }
+            return server.answer(method, path)
+        }
+        let model = await written(app)
+        model.attach(Data([1]), name: "a.pdf", type: "application/pdf")
+        try await arrived(model)
+        server.set(.refuses)
+        model.remove(model.attached[0])
+        let sending = Task { await model.send() }
+        // Send has tried to take the file out by then, and waits for its save.
+        for _ in 0..<100 where !drafts.contains("PUT d1") { try await Task.sleep(for: .milliseconds(10)) }
+        holdsLook = true
+        model.close(saving: true)
+        server.set(.none)
+        put.signal()
+        #expect(await sending.value)
+        for _ in 0..<100 where looks == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        if draftGoes { server.deleteDraft() }
+        holdsLook = false
+        for _ in 0..<5 { look.signal() }
+        for _ in 0..<100 where app.composing.contains(where: { $0 === model }) { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await linked().map(\.subject) == ["Letter"])
+        #expect(server.hasDraft != draftGoes)
+        #expect(drafts == ["POST drafts", "PUT d1"])
+    }
+
+    /// The copies of messages that are on their way out.
+    private func linked() async throws -> [KeptMessage] {
+        try await db.pool.read { try KeptMessage.fetchAll($0, sql: "SELECT id, accountId, subject, content, maybeSent FROM keptMessage WHERE operationId IS NOT NULL") }
+    }
+
     /// The server takes 50 of the messages that a draft has been, and Edit in Scheduled needs the newest.
     @Test func aLongMessageCanBeSentLater() async throws {
         nonisolated(unsafe) var saves = 0

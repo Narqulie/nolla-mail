@@ -132,6 +132,9 @@ final class ComposeModel {
     /// Every message this draft has been, the newest last.
     @ObservationIgnored private var draftMessageIds: [String] = []
     @ObservationIgnored private var dirty = false
+    /// The queue has the message, and the copy on this device belongs to it. Until the message comes back, `write`, `forget`
+    /// and `store` do nothing.
+    @ObservationIgnored private var isOut = false
     /// Looks up where a reply goes.
     @ObservationIgnored private var replyAddress: Task<Void, Never>?
     /// How long Send waits for it.
@@ -395,7 +398,7 @@ final class ComposeModel {
     }
 
     private func write() {
-        guard let database = app.service?.database ?? database else { return }
+        guard !isOut, let database = app.service?.database ?? database else { return }
         guard hasContent || !isSettled else { return forget() }
         do {
             let kept = Kept(request: request, to: to, cc: cc, bcc: bcc, subject: subject, html: RichText.html(text), signature: signature, quote: quote,
@@ -412,6 +415,7 @@ final class ComposeModel {
     func stopKeeping() { database = nil }
 
     private func forget() {
+        guard !isOut else { return }
         keptImages = []
         do { try (app.service?.database ?? database)?.forget(sessionId) } catch { app.show(error) }
     }
@@ -479,6 +483,7 @@ final class ComposeModel {
 
     /// Writes the draft to the mailbox, as a new one when the old one is gone or its message went out after all.
     private func store(_ service: MailService) async throws {
+        guard !isOut else { return }
         var saved: MailService.SavedDraft?
         let session = sessionId, account = accountId, known = draftId
         do { saved = try await service.saveDraft(mail, id: known, account: account) } catch MailError.draftGone {}
@@ -950,7 +955,7 @@ final class ComposeModel {
                 again.id = UUID()
                 again.kind = .undone
                 // Neither the queue nor, perhaps, the server has it any more.
-                dirty = true
+                (isOut, dirty) = (false, true)
                 Self.undone[again.id] = self
                 app.openComposer(again)
             }
@@ -970,17 +975,15 @@ final class ComposeModel {
                 // What was written during the request has made a copy again.
                 forget()
             } else {
-                // A removed file that is still in the draft does not go along. If the message comes back, it is one that Nolla does not know.
-                entries.filter { $0.state == .unwanted }.forEach(drop)
                 // The engine drops this copy when the message has gone out. Another one would say that it has not.
                 write()
-                dirty = false
+                isOut = true
                 try await app.send(message, account: accountId, reopen: reopen)
             }
             dirty = false
             return true
         } catch {
-            dirty = true
+            (isOut, dirty) = (false, true)
             if closed { return await fail(error.localizedDescription) }
             app.show(error)
             return false
