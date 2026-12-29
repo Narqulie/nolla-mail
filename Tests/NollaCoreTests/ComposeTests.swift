@@ -1534,6 +1534,29 @@ private final class DraftServer: @unchecked Sendable {
         #expect(await app.lossAtSignOut() == " You would lose 1 message that is not sent and 1 change the server does not have yet.")
     }
 
+    /// The user chose that signing out erases open messages too. A session that just ended keeps them for the next sign-in.
+    @Test(arguments: [true, false]) func signingOutErasesOpenMessages(erases: Bool) async throws {
+        let app = try await app { _, _ in nil }, model = await written(app)
+        app.composing.append(model)
+        #expect(await app.lossAtSignOut() == " A message is open. What is not in Drafts yet is erased with it.")
+        model.keep()
+        let leaving = Task { await app.signOut(erase: erases) }
+        // The user goes on typing while the mail is being erased, and after it.
+        while app.service != nil {
+            model.subject += "x"
+            model.keep()
+            await Task.yield()
+        }
+        model.keep()
+        await leaving.value
+        model.subject = "Later"
+        model.close(saving: true)
+        try await Task.sleep(for: .milliseconds(100))
+        // Counted in the table, since without its account the list would not show it.
+        #expect(try await db.pool.read { try String.fetchAll($0, sql: "SELECT subject FROM keptMessage") } == (erases ? [] : ["Later"]))
+        #expect(model.text.string == "Three paragraphs")
+    }
+
     @Test func anOlderSaveDoesNotDropNewerText() async throws {
         // The first save is slow and works; the second one fails.
         nonisolated(unsafe) var saves = 0

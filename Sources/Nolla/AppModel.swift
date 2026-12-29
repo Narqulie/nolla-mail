@@ -151,7 +151,9 @@ final class AppModel {
         let parts = [(unsent, unsent == 1 ? "1 message that is not sent" : "\(unsent) messages that are not sent"),
                      (changes, changes == 1 ? "1 change the server does not have yet" : "\(changes) changes the server does not have yet")]
             .filter { $0.0 > 0 }.map(\.1)
-        return parts.isEmpty ? "" : " You would lose \(parts.joined(separator: " and "))."
+        let open = composing.filter(\.hasContent).count
+        return (parts.isEmpty ? "" : " You would lose \(parts.joined(separator: " and ")).")
+            + (open == 0 ? "" : open == 1 ? " A message is open. What is not in Drafts yet is erased with it." : " \(open) messages are open. What is not in Drafts yet is erased with them.")
     }
 
     /// Ends the session. The mail on this Mac goes too, unless the server ended it and the user will sign in again.
@@ -162,6 +164,9 @@ final class AppModel {
         await Platform.leaving(service)
         await service.stop()
         if erase {
+            // First, since an open message could otherwise store its text again behind the erasing.
+            self.service = nil
+            composing.forEach { $0.stopKeeping() }
             // The server may be away, and signing out here does not depend on it.
             Task { try? await service.endSession() }
             do { try await service.database.eraseAll() } catch { show(error) }

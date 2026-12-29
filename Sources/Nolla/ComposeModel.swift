@@ -403,6 +403,9 @@ final class ComposeModel {
         } catch { app.show(error) }
     }
 
+    /// The user signs out and erases this device. The text stays in the window until it closes, and nowhere else.
+    func stopKeeping() { database = nil }
+
     private func forget() {
         keptImages = []
         do { try (app.service?.database ?? database)?.forget(sessionId) } catch { app.show(error) }
