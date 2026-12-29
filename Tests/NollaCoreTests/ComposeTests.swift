@@ -415,14 +415,14 @@ private final class DraftServer: @unchecked Sendable {
             return (200, #"{"draftId":"d\#(id)","messageId":"m\#(id)"}"#)
         })
         let first = Task { try await model.save() }
-        if whileSaving { try await Task.sleep(for: .milliseconds(100)) } else { try await first.value }
+        if whileSaving { for _ in 0..<100 where made == 0 { try await Task.sleep(for: .milliseconds(10)) } } else { try await first.value }
         #expect(model.senders.map(\.accountId) == ["a", "b"])
         model.sender = .init(accountId: "b", email: at("b"))
         try await first.value
         #expect(try await unsent().map(\.accountId) == ["b"])
         try await model.save()
         for _ in 0..<50 where removed.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(removed == ["DELETE d1"] && made == 2, "\(drafts) \(StubServer.requests(host))")
+        #expect(removed == ["DELETE d1"] && made == 2, "\(made) \(StubServer.requests(host))")
         #expect(await model.send())
         #expect(try await db.nextOperation(account: "a") == nil)
         #expect(try await db.nextOperation(account: "b")?.targets == ["m2"])
@@ -959,8 +959,9 @@ private final class DraftServer: @unchecked Sendable {
         for _ in 0..<100 where again.subject.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         try #require(!again.ready)
         again.keep()
+        server.set(.none)
         again.close(saving: true)
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(100))
         #expect(try await unsent().first?.content == kept.content)
         wait.signal()
         await loading.value
