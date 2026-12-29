@@ -904,7 +904,7 @@ final class ComposeModel {
         if closed {
             // The user has closed the window and believes that the message went out.
             _ = try? await lastSave?.value
-            text = "“\(title)” was not sent. It is \(dirty || !isSettled ? "under Not Sent on this device" : "in Drafts"). \(text)"
+            text = "“\(title)” was not sent. It is \(dirty || !isSettled ? "only on this \(Platform.device), above the list of mail" : "in Drafts"). \(text)"
         }
         app.show(Toast(text: text, isError: true))
         return false

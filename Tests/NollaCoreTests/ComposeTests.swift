@@ -563,7 +563,7 @@ private final class DraftServer: @unchecked Sendable {
         model.close(saving: true)
         answer.signal()
         #expect(await !sending.value)
-        #expect(model.warning == nil && says(app, offline ? "It is under Not Sent on this device" : "It is in Drafts"))
+        #expect(model.warning == nil && says(app, offline ? "It is only on this" : "It is in Drafts"))
         #expect(try await queued() == nil)
     }
 
