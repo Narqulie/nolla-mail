@@ -81,7 +81,10 @@ extension View {
     /// while the screen slides in. The tabs kept it, and their names were out of sight below their own edge.
     func topBar(@ViewBuilder _ bar: () -> some View) -> some View {
         VStack(spacing: 0) {
-            bar().padding(.top, 1)
+            // The title takes the first scroll view it finds and shows its refresh sign itself, where it blinks and pushes the bar
+            // down. This one has nothing to refresh, so the list keeps its own sign.
+            ScrollView(.horizontal) {}.frame(height: 1).padding(.top, 1).accessibilityHidden(true)
+            bar()
             mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black }.ignoresSafeArea(edges: .bottom) }
                 .padding(.top, 1)
         }
