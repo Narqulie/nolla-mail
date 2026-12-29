@@ -7,39 +7,74 @@ import Testing
 
 func at(_ name: String) -> String { "\(name)@example.com" }
 
-/// Keeps the files of one draft as the server does.
+/// Keeps one draft with its files as the server does.
 private final class DraftServer: @unchecked Sendable {
     enum Trouble { case none, away, loses, refuses }
+    struct Stored { var id = "", name: String, size = 1; var contentId: String? = nil }
     private let lock = NSLock()
-    private var stored: [(id: String, name: String)] = []
+    private var stored: [Stored]
     private var trouble = Trouble.none
-    /// The server gives files ids of its own, as Outlook does.
-    let ownIds: Bool
-    init(ownIds: Bool = false) { self.ownIds = ownIds }
+    private var number: Int, exists: Bool
+    /// The server gives files ids of its own and calls the removal of an unknown one done, as Outlook does.
+    private let ownIds: Bool
+    /// What the list of files says of a size beyond what the draft says.
+    private let drift: Int
+    private let html: String
+
+    /// A draft that is there already, made in another app, holds files.
+    init(ownIds: Bool = false, holding files: [Stored] = [], html: String = "Hi", drift: Int = 0) {
+        (self.ownIds, self.html, self.drift, exists) = (ownIds, html, drift, !files.isEmpty)
+        number = files.isEmpty ? 0 : 1
+        stored = files.enumerated().map { .init(id: "f\($0)", name: $1.name, size: $1.size, contentId: $1.contentId) }
+    }
 
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
-    /// What goes wrong with removals from now on. `loses` does the work and drops the answer. `away` is for everything.
+    var sizes: [Int] { lock.withLock { stored.map(\.size) } }
+    /// What goes wrong with files from now on. `loses` does the work and drops the answer. `away` is for everything.
     func set(_ trouble: Trouble) { lock.withLock { self.trouble = trouble } }
+    /// Another mail app deletes the draft.
+    func deleteDraft() { lock.withLock { (exists, stored) = (false, []) } }
 
     func answer(_ method: String, _ path: String) -> (Int, String)? {
         lock.withLock {
             if trouble == .away { return nil }
-            let last = path.split(separator: "/").last.map(String.init) ?? ""
+            let parts = path.split(separator: "/").map(String.init), last = parts.last ?? ""
+            if last == "attachment-content" { return (200, Self.picture) }
+            guard let place = parts.firstIndex(of: "drafts") else { return (404, "{}") }
+            // Only a question about the draft says that it is missing. A change is just refused.
+            let gone = method == "GET" ? (404, #"{"error":"Draft not found.","code":"DRAFT_NOT_FOUND"}"#) : (400, #"{"error":"Could not find this draft.","isKnownError":true}"#)
+            if last == "drafts" {
+                if method == "GET" { return exists ? (200, #"{"draftId":"d\#(number)","from":"","to":"\#(at("friend"))","cc":"","bcc":"","subject":"S","html":"\#(html)","attachments":[\#(list(extra: 0))]}"#) : gone }
+                if !exists { (number, exists) = (number + 1, true) }
+                return saved
+            }
+            guard exists, parts.count > place + 1, parts[place + 1] == "d\(number)" else { return gone }
             if last == "attachments", method == "POST" {
-                let query = StubServer.query, id = ownIds ? "own-\(query["filename"]!)" : query["id"]!
-                stored.append((id, query["filename"]!))
+                if trouble == .refuses { return (400, #"{"error":"Too much.","isKnownError":true}"#) }
+                let query = StubServer.query, id = ownIds ? "own\(stored.count)-\(query["filename"]!)" : query["id"]!
+                // Gmail replaces a file that comes again.
+                stored.removeAll { $0.id == id }
+                stored.append(.init(id: id, name: query["filename"]!, size: Int(query["size"]!)!, contentId: query["contentId"]))
                 return trouble == .loses ? nil : (200, #"{"attachmentId":"\#(id)"}"#)
             }
-            if last == "attachments" { return (200, #"{"attachments":[\#(stored.map { #"{"id":"\#($0.id)","filename":"\#($0.name)","size":1}"# }.joined(separator: ","))]}"#) }
-            if path.contains("/attachments/"), method == "DELETE" {
-                if trouble == .refuses { return (500, "{}") }
-                guard stored.contains(where: { $0.id == last }) else { return (400, #"{"error":"This file is no longer on the draft.","isKnownError":true}"#) }
+            if last == "attachments" { return (200, #"{"attachments":[\#(list(extra: drift))]}"#) }
+            if parts.contains("attachments"), method == "DELETE" {
+                if trouble == .refuses { return (500, #"{"error":"Not now."}"#) }
+                guard ownIds || stored.contains(where: { $0.id == last }) else { return (400, #"{"error":"This file is no longer on the draft.","isKnownError":true}"#) }
                 stored.removeAll { $0.id == last }
                 return trouble == .loses ? nil : (200, "{}")
             }
-            return last == "drafts" || last == "d1" ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
+            if method == "DELETE" { (exists, stored) = (false, []) }
+            return saved
         }
     }
+
+    private var saved: (Int, String) { (200, #"{"draftId":"d\#(number)","messageId":"m\#(number)"}"#) }
+    private func list(extra: Int) -> String {
+        stored.map { #"{"id":"\#($0.id)","attachmentId":"\#($0.id)","filename":"\#($0.name)","mimeType":"image/png","size":\#($0.size + extra),"inline":\#($0.contentId != nil),"contentId":\#($0.contentId.map { "\"\($0)\"" } ?? "null")}"# }.joined(separator: ",")
+    }
+    /// A picture that is text, since answers are text here.
+    private static let picture = #"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>"#
 }
 
 /// What a message window does with text when things go wrong.
@@ -473,42 +508,6 @@ private final class DraftServer: @unchecked Sendable {
         #expect(removed.isEmpty && model.files.count == 2)
     }
 
-    /// A draft that is opened again knows its files only by name.
-    @Test func aFileOfAnOlderDraftIsFoundByItsName() async throws {
-        let model = ComposeModel(app: try await app { method, path in
-            if path.hasSuffix("attachments") { return (200, #"{"attachments":[{"id":"f1","filename":"a.pdf","size":1},{"id":"f2","filename":"a.pdf","size":2}]}"#) }
-            return path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"Hi","attachments":[{"attachmentId":"x","filename":"a.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"y","filename":"b.pdf","mimeType":"application/pdf","size":2,"inline":false},{"attachmentId":"z","filename":"a.pdf","mimeType":"application/pdf","size":9,"inline":false}]}"#)
-                : path.hasSuffix("/d1") || method == "DELETE" ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (404, "{}")
-        })
-        await model.open(ComposeRequest(kind: .draft, message: try await message()))
-        model.to = at("friend")
-        model.remove(model.attached[0])
-        #expect(await model.send())
-        #expect(removed == ["DELETE f2"])
-        // The server has none by that name, or two of which neither fits. Nobody can say which one to take.
-        for name in ["b.pdf", "a.pdf"] {
-            model.remove(try #require(model.attached.first { $0.name == name }))
-            #expect(await !model.send())
-            #expect(Set(model.attached.map(\.name)) == ["a.pdf", "b.pdf"])
-        }
-        #expect(removed == ["DELETE f2"])
-    }
-
-    @Test func aFileThatCannotBeRemovedComesBackAndStopsTheSend() async throws {
-        let server = DraftServer(), model = await written(try await app(server.answer))
-        for name in ["keep.pdf", "wrong.pdf"] { model.attach(Data([1]), name: name, type: "application/pdf") }
-        try await arrived(model)
-        server.set(.refuses)
-        model.remove(model.attached[1])
-        #expect(await !model.send())
-        #expect(model.attached.map(\.name) == ["keep.pdf", "wrong.pdf"])
-        #expect(try await db.nextOperation(account: "a") == nil)
-        server.set(.none)
-        model.remove(model.attached[1])
-        #expect(await model.send())
-        #expect(server.files == ["keep.pdf"])
-    }
-
     /// The server did what it was asked, and nobody heard. Asking again is refused, which is no reason to stop the send.
     @Test(arguments: [false, true]) func aRemovalWhoseAnswerIsLostIsDone(isPicture: Bool) async throws {
         let server = DraftServer(), model = await written(try await app(server.answer))
@@ -521,53 +520,316 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["keep.pdf"])
     }
 
+    // MARK: Files of a message
+
+    private func open(_ app: AppModel) async throws -> ComposeModel {
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        try #require(model.ready)
+        return model
+    }
+    private func reopened(_ app: AppModel) async throws -> ComposeModel {
+        let kept = try #require(try await unsent().first), model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kept: kept))
+        try #require(model.ready)
+        return model
+    }
+    /// What the user is told.
+    private func says(_ app: AppModel, _ text: String) -> Bool { app.toast?.text.contains(text) == true }
+    private var uploads: Int { StubServer.requests(host).filter { $0 == "POST attachments" }.count }
+    private func queued() async throws -> JSON? {
+        try await db.nextOperation(account: "a").map { try JSONDecoder().decode(JSON.self, from: $0.payload)["intent"] }
+    }
+
+    /// The window shows it, so it goes along, or nothing goes.
+    @Test(arguments: [false, true]) func aFileThatDidNotArriveIsSentAgain(isPicture: Bool) async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        try await model.save()
+        server.set(.away)
+        if isPicture { model.text = try picture("a", in: model) } else { model.attach(Data([1]), name: "a", type: "application/pdf") }
+        try await arrived(model)
+        #expect(model.files.map(\.name) == ["a"])
+        #expect(await !model.send())
+        #expect(says(app, "a is not attached yet"))
+        server.set(.none)
+        #expect(await model.send())
+        #expect(server.files == ["a"])
+    }
+
+    /// Text that carries itself does not need the connection, whatever became of a file that is not wanted any more.
+    @Test func afterAFailedFileIsRemovedTheTextIsQueued() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer))
+        try await model.save()
+        server.set(.away)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.attached.first.map(model.remove)
+        #expect(await model.send())
+        let mail = try #require(try await queued())
+        #expect(mail["html"].string?.contains("Three paragraphs") == true && mail["providerDraftId"].string == nil)
+    }
+
+    /// The server took a file, and nobody heard. Outlook also gave it another id than Nolla did.
+    @Test(arguments: [false, true], [false, true]) func aFileThatArrivedUnheardGoesAlongOnce(ownIds: Bool, removed: Bool) async throws {
+        let server = DraftServer(ownIds: ownIds), model = await written(try await app(server.answer))
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        try await arrived(model)
+        server.set(.loses)
+        model.attach(Data([1, 2]), name: "unheard", type: "application/pdf")
+        try await arrived(model)
+        #expect(server.files == ["keep", "unheard"] && model.files.map(\.name) == ["keep", "unheard"])
+        if removed { model.attached.first { $0.name == "unheard" }.map(model.remove) }
+        server.set(.none)
+        #expect(await model.send())
+        #expect(server.files == (removed ? ["keep"] : ["keep", "unheard"]))
+    }
+
+    /// A refusal says why, and only the user makes Nolla ask again.
+    @Test func aRefusedFileIsNotSentAgainByItself() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        server.set(.refuses)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(uploads == 1 && model.attached.map(\.name) == ["a"])
+        #expect(await !model.send())
+        #expect(uploads == 2 && says(app, "Too much."))
+        #expect(try await queued() == nil)
+    }
+
+    @Test func aFileThatCannotBeRemovedStopsTheSend() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        for name in ["keep", "wrong"] { model.attach(Data([1]), name: name, type: "application/pdf") }
+        try await arrived(model)
+        server.set(.refuses)
+        model.remove(model.attached[1])
+        for _ in 0..<2 {
+            #expect(await !model.send())
+            // The window does not list it, so the sentence has to name it.
+            #expect(model.attached.map(\.name) == ["keep"] && says(app, "wrong, which you removed"))
+        }
+        #expect(try await queued() == nil)
+        server.set(.none)
+        #expect(await model.send())
+        #expect(server.files == ["keep"])
+    }
+
+    /// Nolla knows the files of a draft from elsewhere only by name and size. A lost answer must not make it take another one.
+    @Test(arguments: [[1, 2, 3], [3, 3, 3]]) func aFileOfAnOpenedDraftIsRemovedOnce(sizes: [Int]) async throws {
+        let server = DraftServer(holding: zip(["a", "a", "b"], sizes).map { .init(name: $0, size: $1) }), model = try await open(try await app(server.answer))
+        server.set(.loses)
+        model.remove(model.attached[0])
+        for _ in 0..<50 where server.files.count == 3 { try await Task.sleep(for: .milliseconds(20)) }
+        server.set(.none)
+        #expect(await model.send())
+        #expect(server.files == ["a", "b"] && server.sizes == [sizes[1], sizes[2]])
+        #expect(model.attached.map(\.name) == ["a", "b"])
+    }
+
+    /// Two of that name, and neither has the size. Nobody can say which one to take.
+    @Test func aFileThatCouldBeEitherOfTwoIsNotGuessed() async throws {
+        let server = DraftServer(holding: [.init(name: "a", size: 1), .init(name: "a", size: 2), .init(name: "b", size: 3)], drift: 10)
+        let app = try await app(server.answer), model = try await open(app)
+        model.remove(model.attached[0])
+        #expect(await !model.send())
+        #expect(server.files == ["a", "a", "b"] && says(app, "a, which you removed"))
+    }
+
+    /// The window closes without a connection, or Nolla quits, and the message is opened again with or without one.
+    @Test(arguments: [false, true], [(false, false), (false, true), (true, false), (true, true)])
+    func aRemovedFileStaysRemovedWhenTheMessageIsOpenedAgain(opened: Bool, how: (other: Bool, offline: Bool)) async throws {
+        let holding: [DraftServer.Stored] = how.other ? [.init(name: "wrong"), .init(name: "keep")] : [.init(name: "wrong")]
+        let server = DraftServer(holding: opened ? holding : []), app = try await app(server.answer)
+        let model = opened ? try await open(app) : await written(app)
+        if !opened { for file in holding { model.attach(Data([1]), name: file.name, type: "application/pdf") } }
+        try await arrived(model)
+        server.set(.away)
+        model.remove(model.attached[0])
+        model.close(saving: true)
+        try await Task.sleep(for: .milliseconds(100))
+        if !how.offline { server.set(.none) }
+        let again = try await reopened(app)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(again.attached.map(\.name) == (how.other ? ["keep"] : []))
+        server.set(.none)
+        #expect(await again.send())
+        #expect(server.files == (how.other ? ["keep"] : []))
+    }
+
+    /// Nolla quit before the file was there, and its bytes are gone. The user has to hear that.
+    @Test func aFileLostByQuittingIsMentioned() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        try await model.save()
+        server.set(.away)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.keep()
+        server.set(.none)
+        let again = try await reopened(app)
+        try await arrived(again)
+        #expect(again.attached.isEmpty && says(app, "a had not reached the server"))
+        #expect(await !again.send(unattended: true))
+        #expect(await again.send())
+    }
+
+    /// The same for a picture is no loss, since the text on this device has it.
+    @Test func aPictureNotYetSentGoesAlongAfterAQuit() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        try await model.save()
+        server.set(.away)
+        model.text = try picture("a", in: model)
+        try await arrived(model)
+        model.keep()
+        server.set(.none)
+        #expect(try await reopened(app).send())
+        #expect(server.files == ["a"])
+    }
+
+    /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
+    @Test(arguments: [false, true]) func aPictureOfAnotherAppLeavesWithTheText(quits: Bool) async throws {
+        let server = DraftServer(holding: [.init(name: "a", contentId: "pic"), .init(name: "keep")], html: #"Hi <img src=\"cid:pic\">"#), app = try await app(server.answer)
+        var model = try await open(app)
+        try #require(RichText.contentIds(in: model.text) == ["pic"])
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        if quits {
+            model.keep()
+            model = try await reopened(app)
+        }
+        #expect(await model.send())
+        #expect(server.files == ["keep"])
+    }
+
+    /// The files went with the draft. The user hears it once, and can send after that.
+    @Test func aDraftThatIsGoneTakesItsFilesAlong() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer))
+        let picture = try picture("a", in: model)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        model.text = picture
+        try await arrived(model)
+        try await model.save()
+        server.deleteDraft()
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        #expect(await !model.send())
+        #expect(model.files.isEmpty)
+        #expect(await model.send())
+        #expect(server.files.isEmpty)
+    }
+
     /// Undo brings the picture back into the text while the server is taking it out of the draft.
-    @Test func aPictureThatIsGoneIsNotSentAsAnEmptyFrame() async throws {
+    @Test func aPictureThatComesBackTooLateIsSentAgain() async throws {
         let server = DraftServer(), hold = DispatchSemaphore(value: 0)
         let model = await written(try await app { method, path in
             if method == "DELETE" { hold.wait() }
             return server.answer(method, path)
         })
-        let picture = try picture("a.png", in: model)
-        model.attach(Data([1]), name: "keep.pdf", type: "application/pdf")
+        let picture = try picture("a", in: model)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
         model.text = picture
         try await arrived(model)
         model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
         let first = Task { await model.send() }
         for _ in 0..<100 where removed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         model.text = picture
-        model.close(saving: true)
         hold.signal()
         _ = await first.value
-        #expect(server.files == ["keep.pdf"] && model.files.map(\.name) == ["keep.pdf"])
-        #expect(await !model.send())
-    }
-
-    /// The server took a file, and nobody heard. The user was told that it is not attached, so it must not go along.
-    @Test func aFileThatArrivedUnheardDoesNotGoAlong() async throws {
-        let server = DraftServer(), model = await written(try await app(server.answer))
-        model.attach(Data([1]), name: "keep.pdf", type: "application/pdf")
-        try await arrived(model)
-        server.set(.loses)
-        model.attach(Data([1]), name: "unheard.pdf", type: "application/pdf")
-        for _ in 0..<50 where model.files.count == 2 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(server.files == ["keep.pdf", "unheard.pdf"] && model.files.map(\.name) == ["keep.pdf"])
         #expect(await model.send())
-        #expect(server.files == ["keep.pdf"])
+        #expect(server.files == ["a", "keep"])
     }
 
-    /// The other account has no draft yet, and the file on its way to this one has nowhere to go.
-    @Test func changingTheAccountDuringAnUploadDoesNotStopTheApp() async throws {
-        let model = await written(try await twoAccounts { method, path in
-            Thread.sleep(forTimeInterval: 0.1)
-            return method == "POST" && path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (200, "{}")
+    @Test func aFileRemovedDuringItsUploadDoesNotGoAlong() async throws {
+        let server = DraftServer(), hold = DispatchSemaphore(value: 0)
+        let model = await written(try await app { method, path in
+            if method == "POST", path.hasSuffix("attachments"), StubServer.query["filename"] == "wrong" { hold.wait() }
+            return server.answer(method, path)
         })
-        model.attach(Data([1]), name: "a.pdf", type: "application/pdf")
+        model.attach(Data([1]), name: "wrong", type: "application/pdf")
+        for _ in 0..<100 where uploads == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        model.remove(model.attached[0])
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        hold.signal()
+        #expect(await model.send())
+        #expect(server.files == ["keep"])
+    }
+
+    @Test func aPictureDeletedAndBroughtBackAtOnceStays() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer)), picture = try picture("a", in: model)
+        model.text = picture
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        model.text = picture
+        #expect(await model.send())
+        #expect(server.files == ["a"])
+    }
+
+    /// The menu does not offer this while a file is there. The account can also change in other ways.
+    @Test func aFileOnItsWayMovesToTheOtherAccount() async throws {
+        let first = DraftServer(), second = DraftServer()
+        let model = await written(try await twoAccounts { method, path in
+            Thread.sleep(forTimeInterval: 0.05)
+            return (StubServer.account == "a" ? first : second).answer(method, path)
+        })
+        model.attach(Data([1]), name: "a", type: "application/pdf")
         try await Task.sleep(for: .milliseconds(30))
-        // The menu does not offer this while a file is there. The account can also change in other ways.
         model.sender = .init(accountId: "b", email: at("b"))
         try await arrived(model)
-        #expect(model.files.isEmpty)
+        #expect(model.files.map(\.name) == ["a"] && second.files == ["a"] && first.files.isEmpty)
+    }
+
+    @Test func anUndoneMessageKeepsItsFile() async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            method == "DELETE" && !path.contains("drafts") ? (200, #"{"status":"cancelled"}"#) : server.answer(method, path)
+        }
+        let model = await written(app)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        #expect(await model.send())
+        app.undo()
+        for _ in 0..<100 where !ComposeModel.undone.values.contains(where: { $0 === model }) { try await Task.sleep(for: .milliseconds(20)) }
+        model.subject = "Better"
+        #expect(await model.send())
+        #expect(server.files == ["a"] && model.files.map(\.name) == ["a"])
+    }
+
+    @Test func pressingSendTwiceSendsOnce() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer))
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        async let first = model.send(), second = model.send()
+        let sent = await [first, second]
+        #expect(sent.filter { $0 }.count == 1)
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM operation") } == 1)
+    }
+
+    /// The session ends while the draft is being saved, and the user will sign in again.
+    @Test func textSurvivesASessionThatEndsDuringASave() async throws {
+        let app = try await app { _, path in
+            Thread.sleep(forTimeInterval: 0.1)
+            return path.hasSuffix("drafts") ? (401, "{}") : (404, "{}")
+        }
+        let model = await written(app), saving = Task { try? await model.save() }
+        try await Task.sleep(for: .milliseconds(30))
+        await app.signOut(erase: false)
+        await saving.value
+        model.close(saving: true)
+        #expect(model.text.string == "Three paragraphs")
+        #expect(try await unsent().map(\.subject) == ["Letter"])
+    }
+
+    /// One file is too large and never was in the message. The other does not arrive, and stays listed: before, a second press
+    /// of Send left it out. Now the user has to remove it first.
+    @Test(arguments: [20_000_000, 10]) func aForwardThatLacksAFileIsNotSentUnseen(size: Int) async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"Hei","attachments":[{"attachmentId":"1","filename":"a.pdf","mimeType":"application/pdf","size":\#(size),"inline":false}]}]}"#)
+                : path.hasSuffix("drafts") || path.hasSuffix("/d1") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (500, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        model.to = at("friend")
+        #expect(await !model.send(unattended: true))
+        #expect(try await queued() == nil)
+        if size == 10 {
+            #expect(model.files.map(\.name) == ["a.pdf"])
+            #expect(await !model.send())
+            model.attached.first.map(model.remove)
+        } else { #expect(model.incomplete && model.files.isEmpty) }
+        #expect(await model.send())
     }
 
     @Test func aDraftThatOnlyHalfLoadsIsNotSaved() async throws {
@@ -737,24 +999,6 @@ private final class DraftServer: @unchecked Sendable {
         await again.open(ComposeRequest(kept: try #require(try await unsent().first)))
         #expect(await again.send())
         #expect(server.files == ["p.png"])
-    }
-
-    /// One file is too large, the other does not arrive.
-    @Test(arguments: [20_000_000, 10]) func aForwardThatLacksAFileIsNotSentUnseen(size: Int) async throws {
-        let app = try await app { method, path in
-            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"Hei","attachments":[{"attachmentId":"1","filename":"a.pdf","mimeType":"application/pdf","size":\#(size),"inline":false}]}]}"#)
-                : path.hasSuffix("drafts") || path.hasSuffix("/d1") ? (200, #"{"draftId":"d1","messageId":"m1"}"#) : (500, "{}")
-        }
-        let model = ComposeModel(app: app)
-        var request = ComposeRequest(kind: .forward, message: try await message(draft: false))
-        request.to = "friend" + "@" + "example.com"
-        await model.open(request)
-        #expect(model.ready)
-        #expect(await !model.send(unattended: true))
-        #expect(model.incomplete && model.files.isEmpty)
-        #expect(try await db.nextOperation(account: "a") == nil)
-        // The user has seen the notice and can send it as it is.
-        #expect(await model.send())
     }
 
     /// The same chat can be open in two windows, and its card shows again after a restart.
