@@ -645,9 +645,9 @@ final class ComposeModel {
             while place == self.place, let file = entries.first(where: { $0.state != .stored }) {
                 do {
                     if file.state == .waiting { try await upload(file, to: draft, in: place, service) } else { try await ask(about: file, in: draft, place, service) }
-                } catch MailError.draftGone {
+                } catch MailError.draftGone where place == self.place {
                     _ = try? await store(service)
-                    return
+                    return report(MailError.draftGone, about: entries.first { $0.state != .stored })
                 } catch {
                     return report(error, about: file)
                 }
@@ -657,11 +657,12 @@ final class ComposeModel {
     }
 
     private func report(_ error: any Error, about file: File?) {
-        guard let file = entries.first(where: { $0.id == file?.id }) else { return }
-        // The run ends here, so the files after this one have to wait as well.
+        // A run that is waiting tries again, in another account perhaps, and has the last word.
+        guard !settling, let index = entries.firstIndex(where: { $0.id == file?.id }) else { return }
+        // The run ends here, so the files after this one wait as well.
         for index in entries.indices where entries[index].state != .stored { entries[index].trouble = error.localizedDescription }
         // What the window does not list is mentioned when it matters, by Send.
-        if file.state != .unwanted { app.show(Toast(text: "\(file.name) is not attached yet: \(error.localizedDescription)", isError: true)) }
+        if entries[index].state != .unwanted { app.show(Toast(text: "\(entries[index].name) is not attached yet: \(error.localizedDescription)", isError: true)) }
         keep()
     }
 

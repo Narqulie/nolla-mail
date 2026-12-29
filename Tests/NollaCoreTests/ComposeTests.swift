@@ -721,6 +721,20 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files.isEmpty)
     }
 
+    /// A file added after that is not lost. It waits for the next Send, and does not look as if it were on its way.
+    @Test func aFileAddedToADraftThatIsGoneGoesWithTheNextOne() async throws {
+        let server = DraftServer(), model = await written(try await app(server.answer))
+        model.attach(Data([1]), name: "old", type: "application/pdf")
+        try await arrived(model)
+        server.deleteDraft()
+        model.attach(Data([1]), name: "new", type: "application/pdf")
+        try await arrived(model)
+        #expect(await !model.send())
+        #expect(model.files.map(\.name) == ["new"] && model.files.first?.trouble != nil)
+        #expect(await model.send())
+        #expect(server.files == ["new"])
+    }
+
     /// Undo brings the picture back into the text while the server is taking it out of the draft.
     @Test func aPictureThatComesBackTooLateIsSentAgain() async throws {
         let server = DraftServer(), hold = DispatchSemaphore(value: 0)
@@ -768,16 +782,22 @@ private final class DraftServer: @unchecked Sendable {
 
     /// The menu does not offer this while a file is there. The account can also change in other ways.
     @Test(arguments: [false, true]) func aFileOnItsWayMovesToTheOtherAccount(duringUpload: Bool) async throws {
-        let first = DraftServer(), second = DraftServer()
-        let model = await written(try await twoAccounts { method, path in
-            Thread.sleep(forTimeInterval: 0.05)
-            return (StubServer.account == "a" ? first : second).answer(method, path)
-        })
+        let first = DraftServer(), second = DraftServer(), left = DispatchSemaphore(value: 0)
+        let app = try await twoAccounts { method, path in
+            guard StubServer.account == "a" else { return second.answer(method, path) }
+            // The draft in the first account is deleted before the file gets there, which is then refused.
+            if duringUpload, method == "POST", path.hasSuffix("attachments") { left.wait() }
+            if !duringUpload { Thread.sleep(forTimeInterval: 0.05) }
+            defer { if method == "DELETE" { left.signal() } }
+            return first.answer(method, path)
+        }
+        let model = await written(app)
         model.attach(Data([1]), name: "a", type: "application/pdf")
         for _ in 0..<100 where duringUpload ? uploads == 0 : drafts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         model.sender = .init(accountId: "b", email: at("b"))
         try await arrived(model)
-        #expect(model.files.map(\.name) == ["a"] && second.files == ["a"])
+        // The refusal was about the old draft, and is no news.
+        #expect(model.files.map(\.name) == ["a"] && second.files == ["a"] && app.toast == nil)
         // The draft in the first account goes, with what was in it.
         for _ in 0..<100 where !first.files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(first.files.isEmpty)
