@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Testing
+@testable import Nolla
 @testable import NollaCore
 
 /// Runs against Inbox Zero's own development stack with its made-up mailbox (see docs/development.md):
@@ -69,7 +70,9 @@ struct LocalStackTests {
         try await service.attach(Data("tiedosto".utf8), filename: "muistio + liite.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
         // One attached by mistake is taken out again.
         let wrong = try await service.attach(Data("x".utf8), filename: "väärä.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
-        try await service.removeFile(id: wrong, name: "väärä.txt", size: 1, contentId: nil, draft: draft.draftId, account: account)
+        #expect(try await service.draftFiles(draft.draftId, account: account).last.map { $0.id == wrong && $0.size == 1 } == true)
+        try await service.removeFile(wrong, draft: draft.draftId, account: account)
+        #expect(try await service.draftFiles(draft.draftId, account: account).map(\.size) == [8])
         mail.providerDraftId = draft.draftId
         mail.draftMessageIds = [draft.messageId].compactMap { $0 }
         _ = try await service.send(mail, account: account)
@@ -96,6 +99,8 @@ struct LocalStackTests {
         #expect(try await threads(db, account, .mailbox(.snoozed)).map(\.id) == [other.id])
         #expect(try await threads(db, account, .label(label)).contains { $0.id == other.id })
         try await service.perform(.unarchive, on: other.messages.filter(\.inbox))
+
+        try await checkFiles(service, account: account)
 
         // A large file goes up in chunks and keeps the small one that was there. Discarding removes the draft.
         mail.subject = "Large \(UUID().uuidString.prefix(8))"
@@ -175,6 +180,36 @@ struct LocalStackTests {
         try await second.refreshAccounts()
         try await second.endSession()
         await #expect { try await second.refreshAccounts() } throws: { if case MailError.signedOut = $0 { true } else { false } }
+    }
+
+    /// Files of a message, as the editor handles them: one taken out at once, one from an opened draft, where only the name is known.
+    @MainActor private func checkFiles(_ service: MailService, account: String) async throws {
+        let app = AppModel(service: service), subject = "Files \(UUID().uuidString.prefix(8))", db = service.database
+        let first = ComposeModel(app: app)
+        await first.open(ComposeRequest(accountId: account, to: "friend" + "@" + "example.com"))
+        first.subject = subject
+        first.text = NSAttributedString(string: "Three files", attributes: RichText.base)
+        for (name, size) in [("ä.txt", 1), ("ä.txt", 2), ("wrong.txt", 3), ("keep.txt", 4)] { first.attach(Data(repeating: 65, count: size), name: name, type: "text/plain") }
+        first.remove(first.attached[2])
+        first.close(saving: true)
+        @Sendable func inDrafts() async throws -> Message? { try await threads(db, account, .all([.mailbox(.drafts), .subject(subject)])).first?.messages.first }
+        try await eventually("the draft has its files") { @Sendable in
+            await service.checkForMail()
+            guard let message = try await inDrafts() else { return false }
+            return try await service.draft(for: message).attachments.count == 3
+        }
+        #expect(first.files.map(\.size) == [1, 2, 4] && first.files.allSatisfy { $0.state == .stored })
+
+        let again = ComposeModel(app: app)
+        await again.open(ComposeRequest(kind: .draft, message: try #require(try await inDrafts())))
+        #expect(again.attached.map(\.size).sorted() == [1, 2, 4])
+        again.remove(try #require(again.attached.first { $0.size == 1 }))
+        again.attach(Data(repeating: 65, count: 5), name: "late.txt", type: "text/plain")
+        #expect(await again.send())
+        try await eventually("the message is in Sent") { @Sendable in try await threads(db, account, .all([.mailbox(.sent), .subject(subject)])).count == 1 }
+        let sent = try #require(try await threads(db, account, .subject(subject)).first?.messages.first { $0.sent })
+        try await service.loadBody(sent)
+        #expect(try await db.pool.read { try MailDatabase.body($0, pk: sent.pk) }?.attachments.map(\.size).sorted() == [2, 4, 5])
     }
 
     /// Scheduled mail, images in the text, search on the server, tabs, labels and senders.

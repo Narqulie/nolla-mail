@@ -74,7 +74,9 @@ struct ComposeExtras: View {
                 FlowLayout(spacing: 8) {
                     ForEach(model.attached) { file in
                         HStack(spacing: 6) {
-                            if file.uploading { ProgressView().controlSize(.mini) } else { Image(systemName: "paperclip") }
+                            if let trouble = file.trouble {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(trouble).accessibilityLabel("Not attached yet: \(trouble)")
+                            } else if file.state == .stored { Image(systemName: "paperclip") } else { ProgressView().controlSize(.mini) }
                             Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                             Text(Int64(file.size), format: .byteCount(style: .file)).foregroundStyle(.secondary).font(.caption)
                             Button("Remove \(file.name)", systemImage: "xmark.circle.fill") { model.remove(file) }

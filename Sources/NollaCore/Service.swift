@@ -241,27 +241,16 @@ public final class MailService: Sendable {
     /// Asks for new mail soon, for changes the server made itself.
     func wake(_ account: String) async { await engines.all[account]?.wake(check: true) }
 
-    /// Takes a file out of a draft. Without the id from `attach`, as in a draft that was opened again, it is found by its name.
-    /// Returning means that the draft does not have it.
-    public func removeFile(id: String?, name: String, size: Int, contentId: String?, draft: String, account: String) async throws {
-        struct Files: Decodable {
-            struct File: Decodable { var id, filename: String; var size: Int; var contentId: String? }
-            var attachments: [File]
-        }
-        let path = "/api/user/drafts/\(draft.urlPath)/attachments"
-        func files() async throws -> [Files.File] { (try await server.get(path, account: account) as Files).attachments }
-        guard let id else {
-            let all = try await files(), named = all.filter { $0.filename == name }
-            guard let found = all.first(where: { contentId != nil && $0.contentId == contentId }) ?? named.first(where: { $0.size == size }) ?? (named.count == 1 ? named[0] : nil) else {
-                throw MailError.server("It was not found in the draft.")
-            }
-            _ = try await server.data("DELETE", path + "/\(found.id.urlPath)", account: account)
-            return
-        }
-        do { _ = try await server.data("DELETE", path + "/\(id.urlPath)", account: account) } catch {
-            // An earlier try may have done it, and only its answer was lost.
-            guard let left = try? await files(), !left.contains(where: { $0.id == id }) else { throw error }
-        }
+    /// A file as the draft in the mailbox has it.
+    public struct DraftFile: Decodable, Sendable { public var id, filename: String; public var size: Int; public var contentId: String? }
+
+    public func draftFiles(_ draft: String, account: String) async throws -> [DraftFile] {
+        struct Files: Decodable { var attachments: [DraftFile] }
+        return try await (server.get("/api/user/drafts/\(draft.urlPath)/attachments", account: account) as Files).attachments
+    }
+
+    public func removeFile(_ id: String, draft: String, account: String) async throws {
+        _ = try await server.data("DELETE", "/api/user/drafts/\(draft.urlPath)/attachments/\(id.urlPath)", account: account)
     }
 
     static let directUploadLimit = 3 * 1024 * 1024
