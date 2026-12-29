@@ -198,11 +198,8 @@ final class ComposeModel {
             } else if request.kind == .draft, let message = request.message {
                 try await open(draft: message, service)
             } else {
-                // Mail to an alias is answered from that alias.
-                let message = request.message
-                async let identity: Void = loadIdentity(preferring: message.map { $0.sent ? [$0.sender] : $0.recipients + $0.cc } ?? [])
-                await identity
-                if let message { try await quote(message, service) }
+                await loadIdentity(preferring: addressed)
+                if let message = request.message { try await quote(message, service) }
             }
         } catch {
             // An editor without the text would save that emptiness over the real draft.
@@ -228,8 +225,19 @@ final class ComposeModel {
         (entries, pictures) = (kept.files, kept.pictures ?? [])
         for file in entries where file.state == .waiting && source(of: file) == nil { lose(file) }
         (sendAt, remindAt) = (kept.sendAt, kept.remindAt)
-        await loadIdentity(preferring: [])
-        (alias, signature) = (kept.alias ?? alias, kept.signature)
+        await loadIdentity(preferring: addressed)
+        // When it was written nobody knew the addresses, or there are none.
+        guard let known = kept.alias else {
+            if alias == nil || !kept.signature.isEmpty { signature = kept.signature }
+            return
+        }
+        (alias, signature, mayBeWrongSender) = (known, kept.signature, false)
+    }
+
+    /// Mail to an alias is answered from that alias.
+    private var addressed: [String] {
+        guard request.kind != .draft, let message = request.message else { return [] }
+        return message.sent ? [message.sender] : message.recipients + message.cc
     }
 
     private func loadIdentity(preferring recipients: [String]) async {

@@ -557,6 +557,22 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await queued() == nil)
     }
 
+    /// Nobody could say which address the mail had come to. That is asked again when the message is, and not taken for the main one.
+    @Test func aKeptReplyFindsItsAliasLater() async throws {
+        nonisolated(unsafe) var away = true
+        let app = try await app { _, path in
+            away ? nil : path.hasSuffix("send-as") ? (200, Self.addresses) : path.hasSuffix("signature") ? (200, #"{"signatureHtml":"<p>Signed</p>"}"#) : (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), to: at("alias"), draft: false)))
+        model.text = NSAttributedString(string: "Yes", attributes: RichText.base)
+        model.close(saving: true)
+        #expect(await !(try reopened(app)).send())
+        away = false
+        let again = try await reopened(app)
+        #expect(again.sender.email == at("alias") && again.signature == "<p>Signed</p>")
+    }
+
     // MARK: Files of a message
 
     private func open(_ app: AppModel) async throws -> ComposeModel {
