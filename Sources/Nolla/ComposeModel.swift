@@ -66,7 +66,7 @@ final class ComposeModel {
         var draftMessageIds: Set<String>
         var files: [File]
         /// Not there in messages kept by 0.2.0.
-        var pictures: Set<String>?
+        var pictures, dropped: Set<String>?
     }
 
     /// An address to send from: an account, or one of its aliases.
@@ -121,6 +121,11 @@ final class ComposeModel {
     @ObservationIgnored private var pictures: Set<String> = []
     /// Where the bytes of a file come from until the draft has it, by its id here.
     @ObservationIgnored private var sources: [UUID: () async throws -> Data] = [:]
+    /// Files that the draft has and this message knows nothing of, from another app or an upload that was given up. Send names
+    /// them, and only the next Send takes them out.
+    @ObservationIgnored private var strangers: [File] = []
+    /// Our ids of files that left the message. Gmail keeps them, so an old file cannot pass for a new one of the same name.
+    @ObservationIgnored private var dropped: Set<String> = []
     /// A run of `settle` waits for its turn.
     @ObservationIgnored private var settling = false
     @ObservationIgnored private var draftId: String?
@@ -225,7 +230,7 @@ final class ComposeModel {
         (to, cc, bcc, subject, quote) = (kept.to, kept.cc, kept.bcc, kept.subject, kept.quote)
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(kept.html, images: images)
-        (entries, pictures) = (kept.files, kept.pictures ?? [])
+        (entries, pictures, dropped) = (kept.files, kept.pictures ?? [], kept.dropped ?? [])
         lose(entries.filter { $0.state == .waiting && source(of: $0) == nil })
         (sendAt, remindAt) = (kept.sendAt, kept.remindAt)
         await loadIdentity(preferring: addressed)
@@ -292,11 +297,12 @@ final class ComposeModel {
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(written, images: images)
         quote = parts.quote
-        // Pictures show in the text. Some apps mark one of them as an attachment all the same.
-        entries = listed.map { file in
-            let isPicture = file.disposition == "inline" || images[file.contentId ?? ""] != nil
-            return File(name: file.filename, type: file.mimeType, size: file.size, contentId: isPicture ? file.contentId : nil, serverId: file.id, state: .stored)
-        }
+        entries = listed.map(Self.file)
+    }
+
+    /// A picture marked as an attachment loses its content id when the server saves the draft, so it does not count as one of the text.
+    private static func file(_ file: MailService.DraftFile) -> File {
+        File(name: file.filename, type: file.mimeType, size: file.size, contentId: file.disposition == "inline" ? file.contentId : nil, serverId: file.id, state: .stored)
     }
 
     private func quote(_ message: Message, _ service: MailService) async throws {
@@ -389,7 +395,7 @@ final class ComposeModel {
         do {
             let kept = Kept(request: request, to: to, cc: cc, bcc: bcc, subject: subject, html: RichText.html(text), signature: signature, quote: quote,
                             alias: alias, sendAt: sendAt, remindAt: remindAt, draftId: draftId, draftMessageIds: draftMessageIds,
-                            files: entries, pictures: pictures)
+                            files: entries, pictures: pictures, dropped: dropped)
             let new = Set(RichText.contentIds(in: text)).subtracting(keptImages)
             try database.keep(KeptMessage(id: sessionId, accountId: accountId, subject: subject, content: JSONEncoder().encode(kept)),
                               images: images.filter { new.contains($0.key) })
@@ -452,7 +458,7 @@ final class ComposeModel {
 
     /// A new message from here on. The files that were in the draft stay behind with it.
     private func startOver() {
-        (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
+        (sessionId, draftId, draftMessageIds, strangers) = (UUID().uuidString.lowercased(), nil, [], [])
         let listed = files
         entries = entries.compactMap { file in
             guard [.waiting, .unsure].contains(file.state), source(of: file) != nil else { return nil }
@@ -613,6 +619,7 @@ final class ComposeModel {
     }
 
     private func drop(_ file: File) {
+        dropped.insert(file.id.uuidString.lowercased())
         entries.removeAll { $0.id == file.id }
         sources[file.id] = nil
     }
@@ -629,8 +636,15 @@ final class ComposeModel {
 
     private var lossText: String {
         let one = lost.count == 1
-        return "\(lost.formatted(.list(type: .and).locale(Locale(identifier: "en")))) \(one ? "is" : "are") not in this message. Attach \(one ? "it" : "them") again, or press Send to go without \(one ? "it" : "them")."
+        return "\(Self.list(lost)) \(one ? "is" : "are") not in this message. Attach \(one ? "it" : "them") again, or press Send to go without \(one ? "it" : "them")."
     }
+
+    private var strangersText: String {
+        let one = strangers.count == 1, them = one ? "it" : "them"
+        return "\(Self.list(strangers.map(\.name))) \(one ? "is" : "are") in the draft and not in this message. Press Send to take \(them) out and send. To keep \(them), close this message and open the draft again."
+    }
+
+    private static func list(_ names: [String]) -> String { names.formatted(.list(type: .and).locale(Locale(identifier: "en"))) }
 
     private func source(of file: File) -> (() async throws -> Data)? {
         sources[file.id] ?? file.contentId.flatMap { images[$0] }.map { data in { data } }
@@ -754,22 +768,26 @@ final class ComposeModel {
         }
     }
 
-    /// Makes `entries` say where the draft differs from the message. The draft goes out with everything that is in it, and an
+    /// Finds out where the draft differs from the message. The draft goes out with everything that is in it, and an
     /// upload or a save that was given up can still have changed it, as another mail app can.
     private func compare(with draft: String, _ service: MailService) async throws {
         let place = self.place, listed = try await service.draftFiles(draft, account: accountId)
         guard place == self.place else { return }
         // Messages kept by 0.2.0 have no ids yet.
         let doubtful = claim(listed), names = Set(entries.filter { doubtful.contains($0.id) }.map(\.name))
+        var ids: [UUID: String] = [:]
         for index in entries.indices where entries[index].state == .stored && !listed.contains(where: { $0.id == entries[index].serverId }) {
+            ids[entries[index].id] = entries[index].serverId
             (entries[index].state, entries[index].serverId, entries[index].trouble) = (.unsure, nil, "It is no longer in the draft.")
         }
         // The server could give a file another id. Only the same name and size count as the same file here.
         claimExactly(listed)
-        for index in entries.indices where entries[index].state == .unsure && entries[index].serverId != nil { hasStored(index) }
+        for index in entries.indices where entries[index].state == .unsure {
+            // Without a match the old id still says best which file it was.
+            if entries[index].serverId != nil { hasStored(index) } else { entries[index].serverId = ids[entries[index].id] }
+        }
         let held = Set(entries.compactMap(\.serverId))
-        entries += listed.filter { !held.contains($0.id) && !names.contains($0.filename) }
-            .map { File(name: $0.filename, type: $0.mimeType, size: $0.size, contentId: $0.contentId, serverId: $0.id, state: .unwanted) }
+        strangers = listed.filter { !held.contains($0.id) && !names.contains($0.filename) }.map(Self.file)
         if !isSettled { write() }
     }
 
@@ -802,7 +820,7 @@ final class ComposeModel {
     private func match(_ listed: [MailService.DraftFile], _ find: (File, [MailService.DraftFile]) -> MailService.DraftFile?) {
         for (index, file) in entries.enumerated() where file.serverId == nil && file.state != .waiting {
             let taken = Set(entries.compactMap(\.serverId))
-            entries[index].serverId = find(file, listed.filter { !taken.contains($0.id) })?.id
+            entries[index].serverId = find(file, listed.filter { !taken.contains($0.id) && !dropped.contains($0.id) })?.id
         }
     }
 
@@ -840,12 +858,23 @@ final class ComposeModel {
         }
         if let sendAt, sendAt < .now { return await fail("The time to send has passed. Choose a new one.") }
         if let remindAt, remindAt <= sendAt ?? .now { return await fail("The reminder has to come after the message is sent.") }
+        // The user has read about these and presses Send again.
+        entries += strangers.map { file in
+            var file = file
+            file.state = .unwanted
+            return file
+        }
+        strangers = []
         matchPictures()
         settle()
         saveTimer?.cancel()
         let session = sessionId, timed = sendAt != nil || remindAt != nil
-        /// Why the message cannot go out as the window shows it.
+        /// Why the message cannot go out as the window shows it. Strangers are named whatever else there is.
         func obstacle() -> String? {
+            let reasons = [firstObstacle(), strangers.isEmpty ? nil : strangersText].compactMap(\.self)
+            return reasons.isEmpty ? nil : reasons.joined(separator: " ")
+        }
+        func firstObstacle() -> String? {
             // A draft that is gone took its files along, and its message may be out already.
             defer { lost = [] }
             guard sessionId == session else { return "The earlier draft is gone, and may have been sent. Look in Sent before you send again. \(lost.isEmpty ? "" : lossText)" }
@@ -856,8 +885,7 @@ final class ComposeModel {
             }
             // Without files the message carries all of itself. Otherwise the draft goes out, with everything that is in it.
             if !files.isEmpty || timed || request.kind == .draft, let file = entries.first(where: { $0.state == .unwanted }) {
-                guard let trouble = file.trouble else { return "\(file.name) is in the draft and not in this message. Press Send to take it out and send." }
-                return "\(file.name), which you removed, is still in the draft: \(trouble) Press Send to try again, or copy the text to a new message."
+                return "\(file.name), which you removed, is still in the draft: \(file.trouble ?? "It is being removed.") Press Send to try again, or copy the text to a new message."
             }
             let missing = Set(RichText.contentIds(in: text)).subtracting(files.compactMap(\.contentId))
             return missing.isEmpty ? nil : "An image in the text did not reach the server. Delete it and add it again."
@@ -874,11 +902,11 @@ final class ComposeModel {
                 }
             }
             if let reason = obstacle() { return await fail(reason) }
-            var message = mail
-            if message.providerDraftId != nil || timed, let draftId, let service = app.service {
+            if mail.providerDraftId != nil || timed, let draftId, let service = app.service {
                 try await compare(with: draftId, service)
                 if let reason = obstacle() { return await fail(reason) }
             }
+            var message = mail
             let reopen = { [self] in
                 var again = request
                 again.id = UUID()
@@ -958,7 +986,9 @@ extension ComposeModel.File {
     /// Messages kept by 0.2.0 have only the first three, of files that were in the draft.
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        name = try values.decode(String.self, forKey: .name)
+        // The draft's list has a word for a file without a name.
+        let known = try values.decode(String.self, forKey: .name)
+        name = known.isEmpty ? "attachment" : known
         size = try values.decode(Int.self, forKey: .size)
         contentId = try values.decodeIfPresent(String.self, forKey: .contentId)
         id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()

@@ -36,6 +36,8 @@ private final class DraftServer: @unchecked Sendable {
 
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
     var sizes: [Int] { lock.withLock { stored.map(\.size) } }
+    /// Another mail app puts these files into the draft in place of its own.
+    func replace(with names: String...) { lock.withLock { stored = names.map { .init(id: "web-\($0)", name: $0) } } }
     var hasDraft: Bool { lock.withLock { exists } }
     private var late: (before: [Stored], file: Stored)?
     /// The file whose upload was given up arrives after all. Gmail then gets the whole draft as it was when that upload began.
@@ -1001,7 +1003,8 @@ private final class DraftServer: @unchecked Sendable {
     }
 
     /// An upload that was given up is finished late, and Gmail then gets the draft as it was before the newest file.
-    @Test func aStoredFileThatVanishesFromTheDraftIsMissed() async throws {
+    /// The new one can have the name and the size of the old one, and is still another file.
+    @Test(arguments: ["newest", "wrong"]) func aStoredFileThatVanishesFromTheDraftIsMissed(name: String) async throws {
         let server = DraftServer(), app = try await app { method, path in
             if method == "PUT" { server.finish() }
             return server.answer(method, path)
@@ -1014,14 +1017,14 @@ private final class DraftServer: @unchecked Sendable {
         try await arrived(model)
         model.remove(model.attached[1])
         server.set(.none)
-        model.attach(Data([1]), name: "newest", type: "application/pdf")
+        model.attach(Data([1]), name: name, type: "application/pdf")
         try await arrived(model)
-        #expect(server.files == ["keep", "newest"])
+        #expect(server.files == ["keep", name])
         #expect(await !model.send())
-        #expect(server.files == ["keep", "wrong"] && says(app, "newest is not attached yet: It is no longer in the draft."))
+        #expect(server.files == ["keep", "wrong"] && says(app, "\(name) is not attached yet: It is no longer in the draft.") && says(app, "wrong is in the draft and not in this message."))
         // Its bytes are gone, which is said once.
         #expect(await !model.send())
-        #expect(says(app, "newest is not in this message"))
+        #expect(says(app, "\(name) is not in this message"))
         #expect(try await queued() == nil)
         #expect(await model.send())
         #expect(server.files == ["keep"])
@@ -1106,13 +1109,13 @@ private final class DraftServer: @unchecked Sendable {
         #expect(says(app, "was not sent. It is only on this"))
     }
 
-    /// The mail shows it in its text, and the app that wrote it called it an attachment.
-    @Test func aPictureMarkedAsAnAttachmentCountsAsOneOfTheText() async throws {
+    /// The server takes the content id from such a file when it saves the draft, so the recipient would get an empty frame.
+    @Test func aPictureMarkedAsAnAttachmentIsAddedAgain() async throws {
         let server = DraftServer(holding: [.init(name: "a", contentId: "pic")], html: #"Hi <img src=\"cid:pic\">"#, marks: "attachment")
-        let model = try await open(try await app(server.answer))
-        #expect(model.attached.isEmpty)
-        #expect(await model.send())
-        #expect(server.files == ["a"])
+        let app = try await app(server.answer), model = try await open(app)
+        #expect(model.attached.map(\.name) == ["a"])
+        #expect(await !model.send())
+        #expect(says(app, "Delete it and add it again") && server.files == ["a"])
     }
 
     /// The only thing in it was a file, and that was taken out.
@@ -1126,6 +1129,110 @@ private final class DraftServer: @unchecked Sendable {
         for _ in 0..<100 where !server.files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(100))
         #expect(try await unsent().isEmpty)
+    }
+
+    /// The user has read about the file and wants it. Only Send takes it out, since that is what the sentence says.
+    @Test(arguments: ["close", "attach", "remove", "reopen"]) func aFileFromElsewhereSurvivesAllButSend(what: String) async throws {
+        let server = DraftServer(holding: [.init(name: "a"), .init(name: "b")]), app = try await app(server.answer), model = try await open(app)
+        server.replace(with: "a", "b", "v2")
+        // The ids are other ones, too. The same name and size are enough for those.
+        #expect(await !model.send())
+        #expect(says(app, "v2 is in the draft and not in this message. Press Send to take it out and send. To keep it, close this message and open the draft again."))
+        #expect(model.attached.map(\.name) == ["a", "b"])
+        switch what {
+        case "attach": model.attach(Data([1]), name: "c", type: "application/pdf")
+        case "remove": model.remove(model.attached[1])
+        case "reopen":
+            model.subject = "Newer"
+            model.keep()
+            let again = try await reopened(app)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(again.attached.map(\.name) == ["a", "b"])
+        default: model.close(saving: true)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.files.contains("v2"))
+        let fresh = try await open(app)
+        #expect(fresh.attached.map(\.name).contains("v2"))
+    }
+
+    /// One file was replaced by another in the web page. Both are named before anything is deleted.
+    @Test func everyFileFromElsewhereIsNamedAtOnce() async throws {
+        let server = DraftServer(holding: [.init(name: "v1")]), app = try await app(server.answer), model = try await open(app)
+        server.replace(with: "v2", "v3")
+        #expect(await !model.send())
+        #expect(says(app, "v1 is not attached yet") && says(app, "v2 and v3 are in the draft and not in this message."))
+        model.remove(model.attached[0])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(server.files == ["v2", "v3"])
+        // This is the yes.
+        #expect(await model.send())
+        #expect(server.files.isEmpty)
+    }
+
+    /// 0.2.0 kept the empty name of the draft's text answer. The list has another word for it.
+    @Test func aKeptFileWithoutANameIsFound() async throws {
+        let server = DraftServer(holding: [.init(name: "attachment", textName: "")])
+        let model = try await reopened(try await app(server.answer), files: [["name": "", "size": 1]])
+        #expect(model.attached.map(\.name) == ["attachment"])
+        #expect(await model.send())
+        #expect(server.files == ["attachment"])
+    }
+
+    /// A removed file is remembered by its id after a quit, too, so that the new one of that name is missed.
+    @Test func aRemovedFileDoesNotStandInForANewOneAfterAQuit() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        try await model.save()
+        server.set(.late)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.remove(model.attached[0])
+        server.set(.none)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.subject = "Newer"
+        model.keep()
+        let again = try await reopened(app)
+        server.finish()
+        #expect(await !again.send())
+        #expect(says(app, "a is not attached yet") && says(app, "a is in the draft and not in this message"))
+    }
+
+    /// The list is read while the window still shows the text.
+    @Test func textWrittenDuringTheLastLookGoesAlong() async throws {
+        let server = DraftServer(), look = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var looks = 0
+        let model = await written(try await app { method, path in
+            if method == "GET", path.hasSuffix("attachments") {
+                looks += 1
+                look.wait()
+            }
+            return server.answer(method, path)
+        })
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        let sending = Task { await model.send() }
+        for _ in 0..<100 where looks == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        model.text = NSAttributedString(string: "One more line", attributes: RichText.base)
+        look.signal()
+        #expect(await sending.value)
+        #expect(try await queued()?["html"].string?.contains("One more line") == true)
+    }
+
+    /// One answer of the server leaves them out. Their ids tell them apart when the next one has them.
+    @Test func twoFilesOfOneNameSurviveAnIncompleteList() async throws {
+        let server = DraftServer(ownIds: true, drift: 10)
+        nonisolated(unsafe) var incomplete = false
+        let model = await written(try await app { method, path in
+            incomplete && method == "GET" && path.hasSuffix("attachments") ? (200, #"{"attachments":[]}"#) : server.answer(method, path)
+        })
+        for _ in 0..<2 { model.attach(Data([1]), name: "scan", type: "application/pdf") }
+        try await arrived(model)
+        incomplete = true
+        #expect(await !model.send())
+        incomplete = false
+        #expect(await model.send())
+        #expect(server.files == ["scan", "scan"])
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
@@ -1518,7 +1625,7 @@ private final class DraftServer: @unchecked Sendable {
     private func message(from sender: String = "me", to recipient: String = "", draft: Bool = true) async throws -> Message {
         try await db.pool.write { db in
             try db.execute(sql: """
-                INSERT INTO message (accountId, id, threadId, receivedAt, subject, preview, sender, recipients, cc, bcc, read, starred, inbox, sent, draft, trash,
+                INSERT OR REPLACE INTO message (accountId, id, threadId, receivedAt, subject, preview, sender, recipients, cc, bcc, read, starred, inbox, sent, draft, trash,
                     spam, hasAttachments, hidden, confirmed, syncedAt) VALUES ('a', 'm', 't', 1, 'S', '', ?, ?, '[]', '[]', 1, 0, 0, 0, ?, 0, 0, 0, 0, ?, 1)
                 """, arguments: [sender, MailDatabase.encode([recipient].filter { !$0.isEmpty }), draft, MailDatabase.encode(MessageFields())])
             return try Message.fetchOne(db, sql: "SELECT * FROM message")!
