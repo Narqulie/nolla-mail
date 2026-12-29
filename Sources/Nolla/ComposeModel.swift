@@ -493,7 +493,8 @@ final class ComposeModel {
     /// Its window is gone.
     func close(saving: Bool) {
         closed = true
-        guard saving else { return app.composing.removeAll { $0 === self } }
+        // Before it is ready there is nothing to save, and the copy on this device knows more.
+        guard saving, ready else { return app.composing.removeAll { $0 === self } }
         // While the window was open, Undo could have brought pictures back.
         matchPictures()
         settle()
@@ -691,7 +692,7 @@ final class ComposeModel {
                     return report(error, about: file)
                 }
             }
-            if !dirty, number == saves, isSettled { forget() }
+            if !dirty || !hasContent, number == saves, isSettled { forget() }
         }
     }
 
@@ -909,6 +910,7 @@ final class ComposeModel {
             return true
         } catch {
             dirty = true
+            if closed { return await fail(error.localizedDescription) }
             app.show(error)
             return false
         }

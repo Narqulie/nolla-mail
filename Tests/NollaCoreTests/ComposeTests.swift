@@ -21,11 +21,14 @@ private final class DraftServer: @unchecked Sendable {
     /// What the list of files says of a size beyond what the draft says.
     private let drift: Int
     private let html: String
+    /// What another app says of pictures in the text.
+    private let marks: String
     /// Files inside an attached email. The text answer names them, and the list does not.
     private let inside: [Stored]
 
     /// A draft that is there already, made in another app, holds files.
-    init(ownIds: Bool = false, holding files: [Stored] = [], inside: [Stored] = [], html: String = "Hi", drift: Int = 0) {
+    init(ownIds: Bool = false, holding files: [Stored] = [], inside: [Stored] = [], html: String = "Hi", marks: String = "inline", drift: Int = 0) {
+        self.marks = marks
         (self.ownIds, self.inside, self.html, self.drift, exists) = (ownIds, inside, html, drift, !files.isEmpty)
         number = files.isEmpty ? 0 : 1
         stored = files.enumerated().map { .init(id: "f\($0)", name: $1.name, size: $1.size, contentId: $1.contentId, textName: $1.textName) }
@@ -88,10 +91,10 @@ private final class DraftServer: @unchecked Sendable {
 
     private var saved: (Int, String) { (200, #"{"draftId":"d\#(number)","messageId":"m\#(number)"}"#) }
     private var texts: String {
-        (stored + inside).map { #"{"attachmentId":"\#($0.id)","filename":"\#($0.textName ?? $0.name)","mimeType":"image/png","size":\#($0.size),"inline":\#($0.contentId != nil)\#(Self.id($0))}"# }.joined(separator: ",")
+        (stored + inside).map { #"{"attachmentId":"\#($0.id)","filename":"\#($0.textName ?? $0.name)","mimeType":"image/png","size":\#($0.size),"inline":\#($0.contentId != nil && marks == "inline")\#(Self.id($0))}"# }.joined(separator: ",")
     }
     private var list: String {
-        stored.map { #"{"id":"\#($0.id)","filename":"\#($0.name)","mimeType":"image/png","size":\#($0.size + drift),"disposition":"\#($0.contentId == nil ? "attachment" : "inline")"\#(Self.id($0))}"# }.joined(separator: ",")
+        stored.map { #"{"id":"\#($0.id)","filename":"\#($0.name)","mimeType":"image/png","size":\#($0.size + drift),"disposition":"\#($0.contentId == nil ? "attachment" : marks)"\#(Self.id($0))}"# }.joined(separator: ",")
     }
     private static func id(_ file: Stored) -> String { file.contentId.map { #","contentId":"\#($0)""# } ?? "" }
     /// A picture that is text, since answers are text here.
@@ -956,6 +959,8 @@ private final class DraftServer: @unchecked Sendable {
         for _ in 0..<100 where again.subject.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         try #require(!again.ready)
         again.keep()
+        again.close(saving: true)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(try await unsent().first?.content == kept.content)
         wait.signal()
         await loading.value
@@ -1077,6 +1082,49 @@ private final class DraftServer: @unchecked Sendable {
         again.attach(Data([1]), name: "scan.pdf", type: "application/pdf")
         #expect(await !again.send())
         #expect(says(app, "scan.pdf is not in this message"))
+    }
+
+    /// Without a connection Send stops with an error and not with a question.
+    @Test func anErrorAfterTheWindowClosedSaysThatNothingWasSent() async throws {
+        let answer = DispatchSemaphore(value: 0), server = DraftServer()
+        let app = try await app { method, path in
+            guard path.hasSuffix("/api/threads/t") else { return server.answer(method, path) }
+            answer.wait()
+            return (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .reply, message: try await message(from: at("friend"), draft: false)))
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        let sending = Task { await model.send() }
+        for _ in 0..<100 where !model.sending { try await Task.sleep(for: .milliseconds(10)) }
+        server.set(.away)
+        model.close(saving: true)
+        answer.signal()
+        #expect(await !sending.value)
+        #expect(says(app, "was not sent. It is only on this"))
+    }
+
+    /// The mail shows it in its text, and the app that wrote it called it an attachment.
+    @Test func aPictureMarkedAsAnAttachmentCountsAsOneOfTheText() async throws {
+        let server = DraftServer(holding: [.init(name: "a", contentId: "pic")], html: #"Hi <img src=\"cid:pic\">"#, marks: "attachment")
+        let model = try await open(try await app(server.answer))
+        #expect(model.attached.isEmpty)
+        #expect(await model.send())
+        #expect(server.files == ["a"])
+    }
+
+    /// The only thing in it was a file, and that was taken out.
+    @Test func anEmptiedMessageIsNotKept() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = ComposeModel(app: app)
+        await model.open(ComposeRequest(accountId: "a"))
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.remove(model.attached[0])
+        model.close(saving: true)
+        for _ in 0..<100 where !server.files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(try await unsent().isEmpty)
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
