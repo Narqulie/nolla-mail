@@ -291,13 +291,13 @@ final class ComposeModel {
         }
         // Everything has arrived. A draft that is half open would be saved that way.
         draftId = draft.draftId
-        draftMessageIds = [message.id]
+        draftMessageIds = Set([message.id, listed.messageId].compactMap { $0 })
         self.images = images
         (to, cc, bcc, subject) = (draft.to, draft.cc, draft.bcc, draft.subject)
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(written, images: images)
         quote = parts.quote
-        entries = listed.map(Self.file)
+        entries = listed.attachments.map(Self.file)
     }
 
     /// A picture marked as an attachment loses its content id when the server saves the draft, so it does not count as one of the text.
@@ -319,7 +319,9 @@ final class ComposeModel {
             quote = HTML.forwardQuote(of: message, html: body?.html, text: body?.text)
             var tooLarge: [String] = []
             // shortcut: files of a forwarded message are fetched and attached again, up to the size limit.
-            for file in body?.attachments ?? [] {
+            for var file in body?.attachments ?? [] {
+                // The server refuses a file without a name.
+                if file.filename.isEmpty { file.filename = "attachment" }
                 let inText = file.contentId.map { quote.contains("cid:\($0)") } ?? false
                 if !attach(name: file.filename, type: file.mimeType, size: file.size, contentId: inText ? file.contentId : nil, { try await service.attachment(file, of: message) }) { tooLarge.append(file.filename) }
             }
@@ -487,7 +489,7 @@ final class ComposeModel {
             startOver()
             keptImages = []
             write()
-            try? database?.forget(old)
+            try? (app.service?.database ?? database)?.forget(old)
             let session = sessionId
             saved = try await service.saveDraft(mail, id: nil, account: account)
             guard session == sessionId else {
@@ -590,15 +592,19 @@ final class ComposeModel {
     func attachImage(_ data: Data, name: String, type: String) -> String? {
         guard let data = withoutPlace(data, name: name) else { return nil }
         let id = "\(UUID().uuidString.lowercased())@nolla"
+        guard attach(name: name, type: type, size: data.count, contentId: id, { data }) else { return nil }
         images[id] = data
         pictures.insert(id)
-        return attach(name: name, type: type, size: data.count, contentId: id) { data } ? id : nil
+        return id
     }
 
     @discardableResult
     private func attach(name: String, type: String, size: Int, contentId: String? = nil, _ read: @escaping () async throws -> Data) -> Bool {
-        guard files.reduce(size, { $0 + $1.size }) <= MailService.attachmentLimit else {
-            app.show(Toast(text: "\(name) does not fit. Attachments can be 15 MB in total.", isError: true))
+        let limit = contentId != nil && size > MailService.pictureLimit ? "A picture in the text can be 3 MB. Attach it as a file instead."
+            : size > MailService.fileLimit ? "A file can be 10 MB."
+            : files.reduce(size, { $0 + $1.size }) > MailService.attachmentLimit ? "Attachments can be 15 MB in total." : nil
+        if let limit {
+            app.show(Toast(text: "\(name) does not fit. \(limit)", isError: true))
             return false
         }
         let file = File(name: name, type: type, size: size, contentId: contentId, state: .waiting)
@@ -623,6 +629,8 @@ final class ComposeModel {
 
     private func drop(_ file: File) {
         dropped.insert(file.id.uuidString.lowercased())
+        // A file of an opened draft has another id there.
+        if let id = entries.first(where: { $0.id == file.id })?.serverId { dropped.insert(id) }
         entries.removeAll { $0.id == file.id }
         sources[file.id] = nil
     }
@@ -735,10 +743,23 @@ final class ComposeModel {
         entries[index].state = .unsure
         // Nolla can quit before the answer.
         write()
-        let id = try await service.attach(data, id: file.id.uuidString.lowercased(), filename: file.name, mimeType: file.type, contentId: file.contentId, draft: draft, account: place.account)
+        let change = try await service.attach(data, id: file.id.uuidString.lowercased(), filename: file.name, mimeType: file.type, contentId: file.contentId, draft: draft, account: place.account)
+        know(change.messageId, in: place)
         guard let index = self.index(of: file, in: place) else { return }
-        entries[index].serverId = id
+        entries[index].serverId = change.attachmentId ?? file.id.uuidString.lowercased()
         if entries[index].state == .unsure { hasStored(index) }
+    }
+
+    /// Every message this draft has been, so that it opens in one window only.
+    private func know(_ message: String?, in place: Place) {
+        if place == self.place, let message { draftMessageIds.insert(message) }
+    }
+
+    /// What the draft holds now.
+    private func look(at draft: String, _ place: Place, _ service: MailService) async throws -> [MailService.DraftFile] {
+        let answer = try await service.draftFiles(draft, account: place.account)
+        know(answer.messageId, in: place)
+        return answer.attachments
     }
 
     private func hasStored(_ index: Int) {
@@ -748,7 +769,7 @@ final class ComposeModel {
 
     /// Finds out from the draft itself what became of a file, and takes it out when the user does not want it.
     private func ask(about file: File, in draft: String, _ place: Place, _ service: MailService) async throws {
-        let listed = try await service.draftFiles(draft, account: place.account)
+        let listed = try await look(at: draft, place, service)
         guard index(of: file, in: place) != nil else { return }
         let doubtful = claim(listed)
         guard let index = index(of: file, in: place) else { return }
@@ -759,9 +780,9 @@ final class ComposeModel {
         case (.unwanted, true):
             // Nolla can quit before the answer, and a second try has to mean the same file.
             write()
-            do { try await service.removeFile(id!, draft: draft, account: place.account) } catch {
+            do { know(try await service.removeFile(id!, draft: draft, account: place.account).messageId, in: place) } catch {
                 // Only the answer may be lost, and the list knows.
-                guard try await !service.draftFiles(draft, account: place.account).contains(where: { $0.id == id }) else { throw error }
+                guard try await !look(at: draft, place, service).contains(where: { $0.id == id }) else { throw error }
             }
             guard let index = self.index(of: file, in: place) else { return }
             // Undo can have brought a picture back into the text meanwhile.
@@ -774,7 +795,7 @@ final class ComposeModel {
     /// Finds out where the draft differs from the message. The draft goes out with everything that is in it, and an
     /// upload or a save that was given up can still have changed it, as another mail app can.
     private func compare(with draft: String, _ service: MailService) async throws {
-        let place = self.place, listed = try await service.draftFiles(draft, account: accountId)
+        let place = self.place, listed = try await look(at: draft, place, service)
         guard place == self.place else { return }
         // Messages kept by 0.2.0 have no ids yet.
         let doubtful = claim(listed), names = Set(entries.filter { doubtful.contains($0.id) }.map(\.name))
@@ -819,11 +840,12 @@ final class ComposeModel {
         }
     }
 
-    /// Looks for each file without an id among those that no other file has.
+    /// Looks for each file without an id among those that no other file has. One to be removed has to be the very file, since
+    /// another app can have added one of the same name.
     private func match(_ listed: [MailService.DraftFile], _ find: (File, [MailService.DraftFile]) -> MailService.DraftFile?) {
         for (index, file) in entries.enumerated() where file.serverId == nil && file.state != .waiting {
-            let taken = Set(entries.compactMap(\.serverId))
-            entries[index].serverId = find(file, listed.filter { !taken.contains($0.id) && !dropped.contains($0.id) })?.id
+            let taken = Set(entries.compactMap(\.serverId)), free = listed.filter { !taken.contains($0.id) && !dropped.contains($0.id) }
+            entries[index].serverId = (file.state == .unwanted ? free.first { $0.id == file.id.uuidString.lowercased() } : find(file, free))?.id
         }
     }
 
@@ -932,6 +954,8 @@ final class ComposeModel {
                     throw MailError.server("The first try may have worked. Look in Scheduled and in Sent before you send this again. (\(text))")
                 }
                 (laterRequest, laterUnclear) = (UUID().uuidString.lowercased(), false)
+                // What was written during the request has made a copy again.
+                forget()
             } else {
                 // The engine drops this copy when the message has gone out.
                 write()

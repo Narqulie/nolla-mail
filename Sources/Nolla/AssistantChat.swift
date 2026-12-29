@@ -272,8 +272,12 @@ final class AssistantChat {
         case _ where ToolCall.isMail(action):
             let request = try await request(for: call, text: text), compose = ComposeModel(app: window.app)
             await compose.open(request)
+            // Signing out has to find its text too.
+            window.app.composing.append(compose)
+            let sent = await compose.send(unattended: true)
+            window.app.composing.removeAll { $0 === compose }
             // A forgotten attachment or a wrong address is settled in the window.
-            guard await compose.send(unattended: true) else {
+            guard sent else {
                 ComposeModel.undone[request.id] = compose
                 window.app.openComposer(request)
                 return dismiss(call, edited: true)

@@ -265,6 +265,11 @@ private extension Filter {
         let blocked = Data(#"{"protocolVersion":1,"requestId":"r","error":{"code":"blocked_auth","retryable":true}}"#.utf8)
         guard case .reconnectAccount = Server.error(status: 401, data: blocked) else { return #expect(Bool(false)) }
     }
+
+    @Test func aRefusalOfWhatWasSentSaysWhy() {
+        let refused = Data(#"{"error":{"issues":[{"code":"custom","path":[],"message":"Inline images must be 3 MB or smaller."}]},"isKnownError":true}"#.utf8)
+        guard case .server("Inline images must be 3 MB or smaller.") = Server.error(status: 400, data: refused) else { return #expect(Bool(false)) }
+    }
 }
 
 @Suite struct RichTextTests {

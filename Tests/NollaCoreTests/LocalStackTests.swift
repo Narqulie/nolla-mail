@@ -70,9 +70,11 @@ struct LocalStackTests {
         try await service.attach(Data("tiedosto".utf8), filename: "muistio + liite.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
         // One attached by mistake is taken out again.
         let wrong = try await service.attach(Data("x".utf8), filename: "väärä.txt", mimeType: "text/plain", draft: draft.draftId, account: account)
-        #expect(try await service.draftFiles(draft.draftId, account: account).last.map { $0.id == wrong && $0.size == 1 } == true)
-        try await service.removeFile(wrong, draft: draft.draftId, account: account)
-        #expect(try await service.draftFiles(draft.draftId, account: account).map(\.size) == [8])
+        #expect(try await service.draftFiles(draft.draftId, account: account).attachments.last.map { $0.id == wrong.attachmentId && $0.size == 1 } == true)
+        let after = try await service.removeFile(#require(wrong.attachmentId), draft: draft.draftId, account: account), left = try await service.draftFiles(draft.draftId, account: account)
+        #expect(left.attachments.map(\.size) == [8])
+        // Nolla knows an open draft by its messages.
+        #expect(wrong.messageId != nil && after.messageId != nil && after.messageId == left.messageId)
         mail.providerDraftId = draft.draftId
         mail.draftMessageIds = [draft.messageId].compactMap { $0 }
         _ = try await service.send(mail, account: account)
@@ -107,8 +109,10 @@ struct LocalStackTests {
         mail.sessionId = UUID().uuidString
         let large = try await service.saveDraft(mail, id: nil, account: account)
         try await service.attach(Data("pieni".utf8), filename: "pieni.txt", mimeType: "text/plain", draft: large.draftId, account: account)
-        try await service.attach(Data(repeating: 7, count: 5_000_000), filename: "iso.bin", mimeType: "application/octet-stream",
-                                 draft: large.draftId, account: account)
+        let added = try await service.attach(Data(repeating: 7, count: 5_000_000), filename: "iso.bin", mimeType: "application/octet-stream",
+                                             draft: large.draftId, account: account)
+        let now = try await service.draftFiles(large.draftId, account: account)
+        #expect(added.messageId != nil && added.messageId == now.messageId)
         await service.checkForMail()
         try await eventually("the draft is in Drafts") { try await threads(db, account, .all([.mailbox(.drafts), .subject(mail.subject)])).count == 1 }
         let saved = try #require(try await threads(db, account, .subject(mail.subject)).first?.messages.first)

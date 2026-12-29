@@ -163,15 +163,13 @@ final class AppModel {
         badgeTask?.cancel()
         await Platform.leaving(service)
         await service.stop()
+        // All of this comes before the erasing, which can take a while: the user can sign in again meanwhile.
+        self.service = nil
         if erase {
-            // First, since an open message could otherwise store its text again behind the erasing.
-            self.service = nil
+            // An open message could otherwise store its text again behind the erasing.
             composing.forEach { $0.stopKeeping() }
             // The server may be away, and signing out here does not depend on it.
             Task { try? await service.endSession() }
-            do { try await service.database.eraseAll() } catch { show(error) }
-            Preview.removeOldFiles()
-            if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
         }
         if let serverURL {
             do { try Keychain.setSession(nil, for: serverURL) } catch {
@@ -180,13 +178,16 @@ final class AppModel {
                 show(error)
             }
         }
-        self.service = nil
         (accounts, unsent) = ([], [])
         status = [:]
         startProblem = nil
         undoStack = []
         undoTitle = nil
         Platform.setBadge(0)
+        guard erase else { return }
+        Preview.removeOldFiles()
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+        do { try await service.database.eraseAll() } catch { show(error) }
     }
 
     private func handle(_ event: EngineEvent) {

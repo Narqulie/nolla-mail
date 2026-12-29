@@ -249,30 +249,42 @@ public final class MailService: Sendable {
         public var contentId: String?
     }
 
-    public func draftFiles(_ draft: String, account: String) async throws -> [DraftFile] {
-        struct Files: Decodable { var attachments: [DraftFile] }
-        return try await (server.get("/api/user/drafts/\(draft.urlPath)/attachments", account: account) as Files).attachments
+    /// Gmail makes a new message of the draft with every change, so each answer about its files says which one it is now.
+    public struct DraftFiles: Decodable, Sendable {
+        public var messageId: String?
+        public var attachments: [DraftFile]
+    }
+    public struct DraftChange: Decodable, Sendable {
+        public var messageId: String?
+        /// The file that was added. Gmail keeps the id it is given. Outlook has its own.
+        public var attachmentId: String?
+        /// The change is made, also when the answer cannot be read.
+        init(_ answer: Data) { self = (try? JSONDecoder().decode(DraftChange.self, from: answer)) ?? DraftChange() }
+        private init() {}
     }
 
-    public func removeFile(_ id: String, draft: String, account: String) async throws {
-        _ = try await server.data("DELETE", "/api/user/drafts/\(draft.urlPath)/attachments/\(id.urlPath)", account: account)
+    public func draftFiles(_ draft: String, account: String) async throws -> DraftFiles {
+        try await server.get("/api/user/drafts/\(draft.urlPath)/attachments", account: account)
+    }
+
+    @discardableResult
+    public func removeFile(_ id: String, draft: String, account: String) async throws -> DraftChange {
+        DraftChange(try await server.data("DELETE", "/api/user/drafts/\(draft.urlPath)/attachments/\(id.urlPath)", account: account))
     }
 
     static let directUploadLimit = 3 * 1024 * 1024
-    public static let attachmentLimit = 15 * 1024 * 1024
+    /// The server's limits: for all files together, for one, and for a picture in the text.
+    public static let attachmentLimit = 15 * 1024 * 1024, fileLimit = 10 * 1024 * 1024, pictureLimit = 3 * 1024 * 1024
 
-    /// Adds a file to a mailbox draft and returns its id there. The draft, not this app, keeps it. With a content id it is an image in the text.
+    /// Adds a file to a mailbox draft. The draft, not this app, keeps it. With a content id it is an image in the text.
     @discardableResult
-    public func attach(_ data: Data, id: String = UUID().uuidString.lowercased(), filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws -> String {
+    public func attach(_ data: Data, id: String = UUID().uuidString.lowercased(), filename: String, mimeType: String, contentId: String? = nil, draft: String, account: String) async throws -> DraftChange {
         var file = ["id": id, "filename": filename, "mimeType": mimeType,
                     "disposition": contentId == nil ? "attachment" : "inline"]
         file["contentId"] = contentId
         let path = "/api/user/drafts/\(draft.urlPath)/attachments"
         if data.count < Self.directUploadLimit {
-            struct Added: Decodable { var attachmentId: String? }
-            let answer = try await server.data("POST", path, account: account, query: file.merging(["size": "\(data.count)"]) { $1 }, body: data, headers: ["Content-Type": mimeType])
-            // Gmail keeps the id it is given. Outlook has its own.
-            return (try? JSONDecoder().decode(Added.self, from: answer))?.attachmentId ?? id
+            return DraftChange(try await server.data("POST", path, account: account, query: file.merging(["size": "\(data.count)"]) { $1 }, body: data, headers: ["Content-Type": mimeType]))
         }
         struct Upload: Decodable {
             struct Part: Decodable {
@@ -302,13 +314,14 @@ public final class MailService: Sendable {
                 message.append(old.mimeBase64)
             } else { message.append(data.mimeBase64) }
         }
+        var answer = Data()
         for start in stride(from: 0, to: message.count, by: upload.chunkBytes) {
             let end = min(start + upload.chunkBytes, message.count)
-            _ = try await server.data("PUT", path + "/uploads/\(uploadId)", account: account, body: message[start..<end], headers: [
+            answer = try await server.data("PUT", path + "/uploads/\(uploadId)", account: account, body: message[start..<end], headers: [
                 "Content-Type": "application/octet-stream", "Content-Range": "bytes \(start)-\(end - 1)/\(message.count)",
             ])
         }
-        return id
+        return DraftChange(answer)
     }
 }
 

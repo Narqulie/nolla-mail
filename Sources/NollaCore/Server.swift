@@ -141,7 +141,9 @@ public final class Server: Sendable {
         if status == 429 { return .paused(seconds: 60) }
         if (502...504).contains(status) || status == 0 { return .paused(seconds: 30) }
         if status == 404, object == nil { return .missing }
-        let message = object?["error"] as? String ?? "The server answered with status \(status)."
+        // What was sent did not pass the server's own check.
+        let issues = (object?["error"] as? [String: Any])?["issues"] as? [[String: Any]]
+        let message = object?["error"] as? String ?? issues?.first?["message"] as? String ?? "The server answered with status \(status)."
         // Inbox Zero marks the refusals it means.
         return object?["isKnownError"] as? Bool == true && status < 500 ? .server(message) : .noVerdict(message)
     }
