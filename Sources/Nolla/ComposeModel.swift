@@ -121,6 +121,8 @@ final class ComposeModel {
     @ObservationIgnored private var pictures: Set<String> = []
     /// Where the bytes of a file come from until the draft has it, by its id here.
     @ObservationIgnored private var sources: [UUID: () async throws -> Data] = [:]
+    /// Files taken out whose upload never got an answer. The server can still finish one, so Send looks once more.
+    @ObservationIgnored private var overdue: [File] = []
     /// A run of `settle` waits for its turn.
     @ObservationIgnored private var settling = false
     @ObservationIgnored private var draftId: String?
@@ -439,7 +441,7 @@ final class ComposeModel {
 
     /// A new message from here on. The files that were in the draft stay behind with it.
     private func startOver() {
-        (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
+        (sessionId, draftId, draftMessageIds, overdue) = (UUID().uuidString.lowercased(), nil, [], [])
         let listed = files
         entries = entries.compactMap { file in
             guard [.waiting, .unsure].contains(file.state), source(of: file) != nil else { return nil }
@@ -723,7 +725,9 @@ final class ComposeModel {
         guard !doubtful.contains(file.id) else { throw MailError.server("The draft has more than one file of this name.") }
         let id = entries[index].serverId, isThere = listed.contains { $0.id == id }
         switch (entries[index].state, isThere) {
-        case (.unwanted, false): drop(file)
+        case (.unwanted, false):
+            if id == nil { overdue.append(entries[index]) }
+            drop(file)
         case (.unwanted, true):
             // Nolla can quit before the answer, and a second try has to mean the same file.
             write()
@@ -737,6 +741,16 @@ final class ComposeModel {
         case (_, true): hasStored(index)
         case (_, false): isMissing(index)
         }
+    }
+
+    /// Lists the overdue files that are in the draft after all as unwanted, which they are.
+    private func findOverdue(in draft: String, _ service: MailService) async throws {
+        let listed = try await service.draftFiles(draft, account: accountId)
+        entries += overdue
+        _ = claim(listed)
+        overdue = entries.filter { $0.state == .unwanted && $0.serverId == nil }
+        overdue.forEach(drop)
+        for index in entries.indices where entries[index].state == .unwanted { entries[index].trouble = "It arrived late." }
     }
 
     /// The draft does not have a file that is wanted.
@@ -830,6 +844,10 @@ final class ComposeModel {
             }
             if let reason = obstacle() { return fail(reason) }
             var message = mail
+            if !overdue.isEmpty, message.providerDraftId != nil || timed, let draftId, let service = app.service {
+                try await findOverdue(in: draftId, service)
+                if let reason = obstacle() { return fail(reason) }
+            }
             let reopen = { [self] in
                 var again = request
                 again.id = UUID()

@@ -9,7 +9,7 @@ func at(_ name: String) -> String { "\(name)@example.com" }
 
 /// Keeps one draft with its files as the server does.
 private final class DraftServer: @unchecked Sendable {
-    enum Trouble { case none, away, loses, refuses }
+    enum Trouble { case none, away, loses, refuses, late }
     struct Stored { var id = "", name: String, size = 1; var contentId: String? = nil }
     private let lock = NSLock()
     private var stored: [Stored]
@@ -31,7 +31,10 @@ private final class DraftServer: @unchecked Sendable {
     var files: [String] { lock.withLock { stored.map(\.name).sorted() } }
     var sizes: [Int] { lock.withLock { stored.map(\.size) } }
     var hasDraft: Bool { lock.withLock { exists } }
-    /// What goes wrong with files from now on. `loses` does the work and drops the answer. `away` is for everything.
+    private var late: [Stored] = []
+    /// Files whose upload was given up arrive after all.
+    func finish() { lock.withLock { (stored, late) = (stored + late, []) } }
+    /// What goes wrong with files from now on. `loses` does the work and drops the answer, `late` does it at `finish`. `away` is for everything.
     func set(_ trouble: Trouble) { lock.withLock { self.trouble = trouble } }
     /// Another mail app deletes the draft.
     func deleteDraft() { lock.withLock { (exists, stored) = (false, []) } }
@@ -55,7 +58,12 @@ private final class DraftServer: @unchecked Sendable {
                 let query = StubServer.query, id = ownIds ? "own\(stored.count)-\(query["filename"]!)" : query["id"]!
                 // Gmail replaces a file that comes again.
                 stored.removeAll { $0.id == id }
-                stored.append(.init(id: id, name: query["filename"]!, size: Int(query["size"]!)!, contentId: query["contentId"]))
+                let file = Stored(id: id, name: query["filename"]!, size: Int(query["size"]!)!, contentId: query["contentId"])
+                if trouble == .late {
+                    late.append(file)
+                    return nil
+                }
+                stored.append(file)
                 return trouble == .loses ? nil : (200, #"{"attachmentId":"\#(id)"}"#)
             }
             if last == "attachments" { return (200, #"{"attachments":[\#(list(extra: drift))]}"#) }
@@ -858,6 +866,27 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.attached.isEmpty && says(app, "or delete it from the text"))
         model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
         #expect(await model.send())
+    }
+
+    /// The connection breaks, the user removes the file, and the draft does not have it yet. It gets there while Send saves the text.
+    @Test(arguments: [false, true]) func aRemovedFileThatArrivesLateDoesNotGoAlong(ownIds: Bool) async throws {
+        let server = DraftServer(ownIds: ownIds), app = try await app { method, path in
+            if method == "PUT" { server.finish() }
+            return server.answer(method, path)
+        }
+        let model = await written(app)
+        model.attach(Data([1]), name: "keep", type: "application/pdf")
+        try await arrived(model)
+        server.set(.late)
+        model.attach(Data([1]), name: "wrong", type: "application/pdf")
+        try await arrived(model)
+        model.remove(model.attached[1])
+        server.set(.none)
+        #expect(await !model.send())
+        #expect(says(app, "wrong, which you removed, is still in the draft"))
+        #expect(try await queued() == nil)
+        #expect(await model.send())
+        #expect(server.files == ["keep"])
     }
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
