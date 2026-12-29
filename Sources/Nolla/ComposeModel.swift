@@ -143,7 +143,8 @@ final class ComposeModel {
 
     init(app: AppModel = .shared) { self.app = app }
 
-    var attached: [File] { files.filter { $0.contentId == nil } }
+    /// Pictures show in the text. One of the quote is listed when it did not arrive, since the quote cannot be edited.
+    var attached: [File] { files.filter { file in file.contentId.map { file.trouble != nil && quote.contains("cid:\($0)") } ?? true } }
     /// The files of a message are in its draft, which cannot take them to another account.
     private var accountLocked: Bool { request.message != nil || !entries.isEmpty }
 
@@ -807,7 +808,7 @@ final class ComposeModel {
             guard lost.isEmpty else { return lossText }
             let late = files.filter { $0.state != .stored }
             if let file = late.first(where: { $0.trouble != nil }) ?? late.first {
-                return "\(file.name) is not attached yet: \(file.trouble ?? "It is on its way.") Press Send to try again, or remove it."
+                return "\(file.name) is not attached yet: \(file.trouble ?? "It is on its way.") Press Send to try again, or \(attached.contains { $0.id == file.id } ? "remove it" : "delete it from the text")."
             }
             // Without files the message carries all of itself. Otherwise the draft goes out, with everything that is in it.
             if !files.isEmpty || timed || request.kind == .draft, let file = entries.first(where: { $0.state == .unwanted }) {

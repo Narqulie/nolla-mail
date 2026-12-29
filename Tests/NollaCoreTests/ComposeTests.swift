@@ -833,6 +833,33 @@ private final class DraftServer: @unchecked Sendable {
     }
     private typealias File = ComposeModel.File
 
+    /// The server takes no such picture, and the quote it stands in cannot be edited. The window has to offer a way out.
+    @Test func aPictureOfTheQuoteThatIsRefusedCanBeRemoved() async throws {
+        let server = DraftServer(), app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"html":"<img src=\"cid:p\">","attachments":[{"attachmentId":"1","filename":"p.tiff","mimeType":"image/tiff","size":1,"inline":true,"contentId":"p"}]}]}"#)
+                : server.answer(method, path)
+        }
+        server.set(.refuses)
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        model.to = at("friend")
+        #expect(await !model.send())
+        #expect(model.attached.map(\.name) == ["p.tiff"] && says(app, "or remove it"))
+        model.attached.first.map(model.remove)
+        #expect(await model.send())
+    }
+
+    /// The window lists no pictures of the text, so there is no button to remove one with.
+    @Test func aPictureOfTheTextThatIsRefusedIsDeletedThere() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        server.set(.refuses)
+        model.text = try picture("a", in: model)
+        #expect(await !model.send())
+        #expect(model.attached.isEmpty && says(app, "or delete it from the text"))
+        model.text = NSAttributedString(string: "No picture", attributes: RichText.base)
+        #expect(await model.send())
+    }
+
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
     @Test(arguments: [false, true]) func aPictureOfAnotherAppLeavesWithTheText(quits: Bool) async throws {
         let server = DraftServer(holding: [.init(name: "a", contentId: "pic"), .init(name: "keep")], html: #"Hi <img src=\"cid:pic\">"#), app = try await app(server.answer)
