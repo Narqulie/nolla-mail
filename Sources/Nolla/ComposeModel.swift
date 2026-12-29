@@ -493,6 +493,8 @@ final class ComposeModel {
             return
         }
         if saved == nil || saved?.sessionSent == true {
+            // It can have gone out during the request.
+            guard !isOut else { return }
             let old = sessionId
             startOver()
             keptImages = []
