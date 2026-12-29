@@ -1132,6 +1132,22 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.files.count == 1)
     }
 
+    @Test func theEleventhFileIsRefusedAtOnce() async throws {
+        let app = try await app { _, _ in nil }, model = await written(app)
+        for number in 1...11 { model.attach(Data([1]), name: "\(number)", type: "application/pdf") }
+        #expect(model.files.count == 10 && says(app, "11 does not fit. A message can have 10 files."))
+    }
+
+    /// Nobody can attach a picture of a quote as a file.
+    @Test func aQuotedPictureOverTheLimitIsLeftOut() async throws {
+        let app = try await app { method, path in
+            path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"html":"<p>Hei <img src=\"cid:i\"></p>","attachments":[{"attachmentId":"1","filename":"a.png","mimeType":"image/png","size":4000000,"inline":true,"contentId":"i"}]}]}"#) : (404, "{}")
+        }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: .forward, message: try await message(draft: false)))
+        #expect(model.files.isEmpty && says(app, "a.png does not fit. A picture in the text can be 3 MB, so the quote goes without it."))
+    }
+
     @Test func aFileWithoutANameIsForwarded() async throws {
         let server = DraftServer(), app = try await app { method, path in
             path.hasSuffix("hydration") ? (200, #"{"changes":[],"unresolved":[],"bodies":[{"key":{"accountId":"a","messageId":"m"},"text":"Hei","attachments":[{"attachmentId":"1","filename":"","mimeType":"application/pdf","size":10,"inline":false}]}]}"#)
@@ -1663,9 +1679,12 @@ private final class DraftServer: @unchecked Sendable {
         let leaving = Task { await app.signOut(erase: true) }
         for _ in 0..<100 where app.service != nil || !app.accounts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(app.service == nil && app.accounts.isEmpty)
+        // A session that began now would write to the same file.
+        #expect(app.erasing)
         done.signal()
         try await busy.value
         await leaving.value
+        #expect(!app.erasing)
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM account") } == 0)
     }
 

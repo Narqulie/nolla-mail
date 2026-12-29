@@ -27,11 +27,13 @@ struct SignInView: View {
             buttons {
                 Button("Sign In with Google") { signIn("google") }.buttonStyle(.glassProminent).filledTint()
                 Button("Sign In with Microsoft") { signIn("microsoft") }.buttonStyle(.glass)
-                if busy { ProgressView().controlSize(.small) }
+                if busy || app.erasing { ProgressView().controlSize(.small) }
             }
             .controlSize(.large).disabled(busy || address.isEmpty)
+            if app.erasing { Text("Erasing the mail on this \(Platform.device)…").foregroundStyle(.secondary) }
             if let problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
+        .disabled(app.erasing)
         .frame(maxWidth: 400)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(macOS)

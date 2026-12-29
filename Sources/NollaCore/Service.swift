@@ -273,8 +273,8 @@ public final class MailService: Sendable {
     }
 
     static let directUploadLimit = 3 * 1024 * 1024
-    /// The server's limits: for all files together, for one, and for a picture in the text.
-    public static let attachmentLimit = 15 * 1024 * 1024, fileLimit = 10 * 1024 * 1024, pictureLimit = 3 * 1024 * 1024
+    /// The server's limits: how many files, and the size of all together, of one, and of a picture in the text.
+    public static let fileCount = 10, attachmentLimit = 15 * 1024 * 1024, fileLimit = 10 * 1024 * 1024, pictureLimit = 3 * 1024 * 1024
 
     /// Adds a file to a mailbox draft. The draft, not this app, keeps it. With a content id it is an image in the text.
     @discardableResult

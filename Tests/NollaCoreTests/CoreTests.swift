@@ -213,6 +213,10 @@ private extension Filter {
             #expect(about[kCGImagePropertyOrientation] as? Int == 6 && about[kCGImagePropertyPixelWidth] as? Int == 8)
         }
         #expect(Photo.withoutPlace(Data("no picture".utf8)) == Data("no picture".utf8))
+        // A picture in the text has to be of a kind that the server takes.
+        let jpeg = try #require(Photo.jpeg(try photo("public.heic"))), source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == "public.jpeg")
+        #expect((CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyOrientation] as? Int == 6)
     }
 
     @Test func tagsCannotBePutTogetherFromPieces() {

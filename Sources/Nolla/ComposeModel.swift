@@ -600,9 +600,11 @@ final class ComposeModel {
 
     @discardableResult
     private func attach(name: String, type: String, size: Int, contentId: String? = nil, _ read: @escaping () async throws -> Data) -> Bool {
-        let limit = contentId != nil && size > MailService.pictureLimit ? "A picture in the text can be 3 MB. Attach it as a file instead."
+        let isQuoted = contentId.map { quote.contains("cid:\($0)") } ?? false
+        let limit = contentId != nil && size > MailService.pictureLimit ? "A picture in the text can be 3 MB\(isQuoted ? ", so the quote goes without it." : ". Attach it as a file instead.")"
             : size > MailService.fileLimit ? "A file can be 10 MB."
-            : files.reduce(size, { $0 + $1.size }) > MailService.attachmentLimit ? "Attachments can be 15 MB in total." : nil
+            : files.reduce(size, { $0 + $1.size }) > MailService.attachmentLimit ? "Attachments can be 15 MB in total."
+            : files.count >= MailService.fileCount ? "A message can have 10 files." : nil
         if let limit {
             app.show(Toast(text: "\(name) does not fit. \(limit)", isError: true))
             return false

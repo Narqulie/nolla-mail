@@ -32,6 +32,8 @@ final class AppModel {
     /// A conversation a notification asked for. The front mail window takes it.
     var pendingThread: ThreadID?
     var signedIn: Bool { service != nil }
+    /// The mail of the last session is being deleted. A new session would write to the same file, so it has to wait.
+    private(set) var erasing = false
     /// Shows a message to write: a window on the Mac, a sheet on the iPhone. The app sets it as it starts.
     @ObservationIgnored var showComposer: (ComposeRequest) -> Void = { _ in }
 
@@ -163,7 +165,8 @@ final class AppModel {
         badgeTask?.cancel()
         await Platform.leaving(service)
         await service.stop()
-        // All of this comes before the erasing, which can take a while: the user can sign in again meanwhile.
+        erasing = erase
+        defer { erasing = false }
         self.service = nil
         if erase {
             // An open message could otherwise store its text again behind the erasing.

@@ -22,6 +22,15 @@ public enum Photo {
         }
     }
 
+    /// The same picture in a format that every mail app shows, the same side up.
+    public static func jpeg(_ data: Data) -> Data? {
+        let result = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let target = CGImageDestinationCreateWithData(result, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImageFromSource(target, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(target) ? result as Data : nil
+    }
+
     static func hasPlace(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
         return (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyGPSDictionary] != nil
