@@ -752,8 +752,9 @@ private final class DraftServer: @unchecked Sendable {
         let again = try await reopened(app)
         try await arrived(again)
         server.set(.none)
-        #expect(again.attached.isEmpty && says(app, "a had not reached the server"))
+        #expect(again.attached.isEmpty && says(app, "a is not in this message"))
         #expect(await !again.send(unattended: true))
+        #expect(await !again.send())
         #expect(await again.send())
     }
 
@@ -769,6 +770,68 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await reopened(app).send())
         #expect(server.files == ["a"])
     }
+
+    /// The window listed it when Send was pressed, and only then did the server say that it is not there.
+    @Test func aFileLostDuringSendIsNamedOnce() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        try await model.save()
+        server.set(.away)
+        for name in ["a", "b"] { model.attach(Data([1]), name: name, type: "application/pdf") }
+        try await arrived(model)
+        model.keep()
+        let again = try await reopened(app)
+        try await arrived(again)
+        #expect(again.attached.map(\.name) == ["a"] && says(app, "b is not in this message"))
+        server.set(.none)
+        #expect(await !again.send())
+        #expect(says(app, "b and a are not in this message") && again.attached.isEmpty)
+        #expect(try await queued() == nil)
+        // The user knows, and sends it as it is.
+        #expect(await again.send())
+    }
+
+    /// The user did what the notice asks for.
+    @Test func aLostFileThatIsAttachedAgainIsNotMissed() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        server.set(.away)
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        model.keep()
+        let again = try await reopened(app)
+        server.set(.none)
+        again.attach(Data([1]), name: "a", type: "application/pdf")
+        #expect(await again.send())
+        #expect(server.files == ["a"])
+    }
+
+    /// The disk says no every time, so there is nothing to try again.
+    @Test func aFileThatCannotBeReadIsNamed() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data([1]).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.removeItem(at: url) }
+        model.attach([url])
+        try await arrived(model)
+        #expect(model.attached.isEmpty && says(app, "could not be read"))
+        #expect(await !model.send())
+        #expect(says(app, "\(url.lastPathComponent) is not in this message"))
+        #expect(await model.send())
+    }
+
+    /// The draft is gone, and the message goes on with a file that has yet to arrive. That is the smaller news.
+    @Test func theNoticeAboutLostFilesStays() async throws {
+        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
+        model.attach(Data([1]), name: "old", type: "application/pdf")
+        try await arrived(model)
+        server.deleteDraft()
+        model.attach(Data([1]), name: "new", type: "application/pdf")
+        try await arrived(model)
+        model.remove(File(name: "none", type: "", size: 0, state: .stored))
+        for _ in 0..<100 where model.attached.count == 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.attached.map(\.name) == ["new"] && says(app, "old is not in this message"))
+    }
+    private typealias File = ComposeModel.File
 
     /// Another mail app put it there. It stood in the text while Nolla had it open, so it goes when the text does.
     @Test(arguments: [false, true]) func aPictureOfAnotherAppLeavesWithTheText(quits: Bool) async throws {
@@ -955,7 +1018,11 @@ private final class DraftServer: @unchecked Sendable {
             #expect(model.files.map(\.name) == ["a.pdf"])
             #expect(await !model.send())
             model.attached.first.map(model.remove)
-        } else { #expect(model.incomplete && model.files.isEmpty) }
+        } else {
+            #expect(model.files.isEmpty)
+            #expect(await !model.send())
+            #expect(says(app, "a.pdf is not in this message"))
+        }
         #expect(await model.send())
     }
 

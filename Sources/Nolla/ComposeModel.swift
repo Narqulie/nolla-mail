@@ -97,8 +97,10 @@ final class ComposeModel {
     private(set) var problem: String?
     private(set) var note = ""
     private(set) var sending = false
-    /// A file of the forwarded message did not come along.
-    private(set) var incomplete = false
+    /// Names of files that were meant to go along and cannot. The next Send stops and names them, and the one after goes without them.
+    @ObservationIgnored private var lost: [String] = []
+    /// The notice about them, which no smaller news may replace.
+    @ObservationIgnored private var lossNotice: UUID?
 
     @ObservationIgnored private var request = ComposeRequest(accountId: nil)
     @ObservationIgnored private let app: AppModel
@@ -223,7 +225,7 @@ final class ComposeModel {
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(kept.html, images: images)
         (entries, pictures) = (kept.files, kept.pictures ?? [])
-        for file in entries where file.state == .waiting && source(of: file) == nil { lose(file) }
+        lose(entries.filter { $0.state == .waiting && source(of: $0) == nil })
         (sendAt, remindAt) = (kept.sendAt, kept.remindAt)
         await loadIdentity(preferring: addressed)
         // When it was written nobody knew the addresses, or there are none.
@@ -305,7 +307,7 @@ final class ComposeModel {
             // shortcut: files of a forwarded message are fetched and attached again, up to the size limit.
             for file in body?.attachments ?? [] {
                 let inText = file.contentId.map { quote.contains("cid:\($0)") } ?? false
-                if !attach(name: file.filename, type: file.mimeType, size: file.size, contentId: inText ? file.contentId : nil, { try await service.attachment(file, of: message) }) { incomplete = true }
+                if !attach(name: file.filename, type: file.mimeType, size: file.size, contentId: inText ? file.contentId : nil, { try await service.attachment(file, of: message) }) { lost.append(file.filename) }
             }
             return
         }
@@ -437,14 +439,14 @@ final class ComposeModel {
     /// A new message from here on. The files that were in the draft stay behind with it.
     private func startOver() {
         (sessionId, draftId, draftMessageIds) = (UUID().uuidString.lowercased(), nil, [])
-        let listed = files.count
+        let listed = files
         entries = entries.compactMap { file in
             guard [.waiting, .unsure].contains(file.state), source(of: file) != nil else { return nil }
             var file = file
             (file.state, file.serverId) = (.waiting, nil)
             return file
         }
-        if files.count < listed { app.show(Toast(text: "This is a new message now, without the earlier files. Attach them again if you need them.", isError: true)) }
+        lose(listed.filter { file in !entries.contains { $0.id == file.id } }, because: "The earlier draft is gone, and this is a new message now.")
     }
 
     /// Writes the draft to the mailbox, as a new one when the old one is gone or its message went out after all.
@@ -578,6 +580,7 @@ final class ComposeModel {
         let file = File(name: name, type: type, size: size, contentId: contentId, state: .waiting)
         entries.append(file)
         sources[file.id] = read
+        lost.removeAll { $0 == name }
         settle()
         return true
     }
@@ -599,11 +602,19 @@ final class ComposeModel {
         sources[file.id] = nil
     }
 
-    /// Its bytes went with an earlier window.
-    private func lose(_ file: File) {
-        drop(file)
-        incomplete = true
-        app.show(Toast(text: "\(file.name) had not reached the server. Attach it again.", isError: true))
+    /// Neither the draft nor this window has their bytes.
+    private func lose(_ files: [File], because reason: String = "") {
+        guard !files.isEmpty else { return }
+        files.forEach(drop)
+        lost += files.map(\.name)
+        let notice = Toast(text: [reason, lossText].filter { !$0.isEmpty }.joined(separator: " "), isError: true)
+        lossNotice = notice.id
+        app.show(notice)
+    }
+
+    private var lossText: String {
+        let one = lost.count == 1
+        return "\(lost.formatted(.list(type: .and).locale(Locale(identifier: "en")))) \(one ? "is" : "are") not in this message. Attach \(one ? "it" : "them") again, or press Send to go without \(one ? "it" : "them")."
     }
 
     private func source(of file: File) -> (() async throws -> Data)? {
@@ -676,13 +687,17 @@ final class ComposeModel {
         // The run ends here, so the files after this one wait as well.
         for index in entries.indices where entries[index].state != .stored { entries[index].trouble = error.localizedDescription }
         // What the window does not list is mentioned when it matters, by Send.
-        if entries[index].state != .unwanted { app.show(Toast(text: "\(entries[index].name) is not attached yet: \(error.localizedDescription)", isError: true)) }
+        if entries[index].state != .unwanted, lossNotice == nil || app.toast?.id != lossNotice { app.show(Toast(text: "\(entries[index].name) is not attached yet: \(error.localizedDescription)", isError: true)) }
         keep()
     }
 
     private func upload(_ file: File, to draft: String, in place: Place, _ service: MailService) async throws {
-        guard let source = source(of: file) else { return lose(file) }
-        let data = try await source()
+        guard let source = source(of: file) else { return lose([file]) }
+        let data: Data
+        do { data = try await source() } catch is CocoaError {
+            // The disk will not say anything else next time.
+            return index(of: file, in: place) == nil ? () : lose([file], because: "\(file.name) could not be read.")
+        }
         guard let index = index(of: file, in: place) else { return }
         entries[index].state = .unsure
         // Nolla can quit before the answer.
@@ -725,7 +740,7 @@ final class ComposeModel {
 
     /// The draft does not have a file that is wanted.
     private func isMissing(_ index: Int) {
-        guard source(of: entries[index]) != nil else { return lose(entries[index]) }
+        guard source(of: entries[index]) != nil else { return lose([entries[index]]) }
         (entries[index].state, entries[index].serverId) = (.waiting, nil)
     }
 
@@ -755,7 +770,7 @@ final class ComposeModel {
     /// Returns true when the message is on its way and the window can close. Nobody sees the message when it is
     /// `unattended`, so it then has to be whole.
     func send(despiteWarning: Bool = false, unattended: Bool = false) async -> Bool {
-        guard ready, !sending, !(unattended && incomplete) else { return false }
+        guard ready, !sending, !(unattended && !lost.isEmpty) else { return false }
         sending = true
         defer { sending = false }
         let known = to
@@ -787,7 +802,9 @@ final class ComposeModel {
         /// Why the message cannot go out as the window shows it.
         func obstacle() -> String? {
             // A draft that is gone took its files along, and its message may be out already.
-            guard sessionId == session else { return "The earlier draft is gone, and may have been sent. Look in Sent, and check the files here, before you send again." }
+            defer { lost = [] }
+            guard sessionId == session else { return "The earlier draft is gone, and may have been sent. Look in Sent before you send again. \(lost.isEmpty ? "" : lossText)" }
+            guard lost.isEmpty else { return lossText }
             let late = files.filter { $0.state != .stored }
             if let file = late.first(where: { $0.trouble != nil }) ?? late.first {
                 return "\(file.name) is not attached yet: \(file.trouble ?? "It is on its way.") Press Send to try again, or remove it."
@@ -803,7 +820,7 @@ final class ComposeModel {
             // A draft from before this session has to be saved once, so the server knows which one this send replaces.
             if draftId != nil || timed { dirty = true }
             _ = try? await lastSave?.value
-            guard !(unattended && incomplete) else { return false }
+            guard !(unattended && !lost.isEmpty) else { return false }
             if let reason = obstacle() { return fail(reason) }
             if draftId != nil || timed {
                 do { try await save() } catch where !timed && files.isEmpty && request.kind != .draft && Self.isAway(error) {
