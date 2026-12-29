@@ -377,7 +377,8 @@ final class ComposeModel {
         saveTimer?.cancel()
         saveTimer = Task {
             try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
+            // Send saves by itself, and starts this again when the message stays.
+            guard !Task.isCancelled, !sending else { return }
             keep()
             try? await Task.sleep(for: .milliseconds(1500))
             if !Task.isCancelled { try? await save() }

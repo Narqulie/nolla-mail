@@ -359,7 +359,9 @@ private final class DraftServer: @unchecked Sendable {
         for _ in 0..<100 where model.to != at("list") { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.to == at("list"))
         model.close(saving: true)
-        try await Task.sleep(for: .milliseconds(300))
+        // The copy goes when the answer to the last save is here, which takes longer on a busy Mac.
+        for _ in 0..<200 where writes { if try await unsent().isEmpty { break } else { try await Task.sleep(for: .milliseconds(20)) } }
+        if !writes { try await Task.sleep(for: .milliseconds(300)) }
         let stored = (StubServer.sent(host, to: "POST drafts") + StubServer.sent(host, to: "PUT d1")).compactMap { $0["content"]["to"].string }
         #expect(stored.last == (writes ? at("list") : nil))
         #expect(try await unsent().isEmpty)
@@ -1234,8 +1236,8 @@ private final class DraftServer: @unchecked Sendable {
         try await arrived(model)
         model.remove(model.attached[0])
         model.close(saving: true)
-        for _ in 0..<100 where !server.files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<200 { if try await unsent().isEmpty, server.files.isEmpty { break } else { try await Task.sleep(for: .milliseconds(20)) } }
+        #expect(server.files.isEmpty)
         #expect(try await unsent().isEmpty)
     }
 
@@ -1325,6 +1327,33 @@ private final class DraftServer: @unchecked Sendable {
         look.signal()
         #expect(await sending.value)
         #expect(try await queued()?["html"].string?.contains("One more line") == true)
+    }
+
+    /// Send looks at the draft for longer than the pause after which typing is saved. A save of its own would then change a
+    /// draft that has gone out, and take the copy away that Undo needs.
+    @Test func typingDuringSendDoesNotSaveBehindIt() async throws {
+        let server = DraftServer(), look = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var looks = 0
+        let model = await written(try await app { method, path in
+            if method == "GET", path.hasSuffix("attachments") {
+                looks += 1
+                if looks == 1 { look.wait() }
+            }
+            return server.answer(method, path)
+        })
+        model.attach(Data([1]), name: "a", type: "application/pdf")
+        try await arrived(model)
+        let sending = Task { await model.send() }
+        for _ in 0..<100 where looks == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let saves = drafts.count
+        model.subject = "Letter!"
+        try await Task.sleep(for: .milliseconds(2300))
+        #expect(drafts.count == saves)
+        look.signal()
+        #expect(await sending.value)
+        #expect(try await queued()?["subject"].string == "Letter!")
+        #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM keptMessage WHERE operationId IS NOT NULL") } == 1)
+        #expect(try await unsent().isEmpty)
     }
 
     /// One answer of the server leaves them out. Their ids tell them apart when the next one has them.
@@ -1815,7 +1844,7 @@ private final class DraftServer: @unchecked Sendable {
             for _ in 0..<100 where one.confirmed[call.id] == nil { try await Task.sleep(for: .milliseconds(20)) }
         }
         confirm(two)
-        try await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<200 where !(two.edited.contains(call.id) || two.confirmed[call.id] != nil) { try await Task.sleep(for: .milliseconds(20)) }
         #expect(try await queued() == (inEditor ? 0 : 1))
         #expect(inEditor ? two.edited.contains(call.id) : two.confirmed[call.id] != nil)
         await two.edit(call, text: "Yes")
