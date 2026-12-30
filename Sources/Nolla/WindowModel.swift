@@ -101,6 +101,8 @@ final class WindowModel {
     private var hidden: [Mailbox: Lookup] = [:]
     private var hiddenBox: Mailbox? { if case .mailbox(let box) = place, [.spam, .trash].contains(box) { box } else { nil } }
     private(set) var unread: [String: Int] = [:]
+    /// The address of the link under the pointer.
+    var hoveredLink = ""
     var selection: Set<ThreadID> = [] { didSet { if selection != oldValue { selectionChanged() } } }
 
     @ObservationIgnored private var limit = 100

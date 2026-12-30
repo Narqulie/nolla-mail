@@ -262,6 +262,14 @@ private extension Filter {
         #expect(page.contains(##"&lt;<a href="https://x.fi/a">https://x.fi/a</a>&gt; and &quot;<a href="https://x.fi/b">https://x.fi/b</a>&quot;."##))
     }
 
+    @Test(arguments: [("paypal.com", "https://paypa1.com/x", "paypal.com"), ("https://www.hs.fi/a?b=1", "https://evil.fi", "www.hs.fi"), ("bbc.co.uk", "https://evil.co.uk", "bbc.co.uk"),
+                      ("hs.fi", "https://mail.hs.fi/x", nil), ("www.bbc.co.uk", "https://news.bbc.co.uk", nil), ("HS.fi", "https://hs.fi", nil), (" https://hs.fi/a ", "http://hs.fi:8080/b", nil),
+                      ("Read more", "https://evil.fi", nil), ("report.pdf", "https://x.fi", nil), ("https://zip.md/a", "https://x.fi", "zip.md"), ("see hs.fi", "https://x.fi", nil),
+                      ("", "https://x.fi", nil), ("p\u{e4}\u{e4}.fi", "https://xn--p-0faa.fi", nil), ("hs.fi", "tel:123", nil)] as [(String, String, String?)])
+    func aLinkThatNamesAnotherSite(text: String, url: String, named: String?) {
+        #expect(HTML.otherSite(namedIn: text, than: URL(string: url)!) == named)
+    }
+
     @Test func aQuotationMarkWithAnAccentIsEscaped() {
         #expect(HTML.escape("a\"\u{301}<\u{301}") == "a&quot;\u{301}&lt;\u{301}")
         #expect(HTML.document(html: nil, text: "https://x.fi/\"\u{301}/style=x", remoteContent: false, showQuote: true).contains(#"<a href="https://x.fi/">"#))

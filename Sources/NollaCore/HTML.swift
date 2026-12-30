@@ -103,6 +103,25 @@ public enum HTML {
             """
     }
 
+    /// The site that the text of a link names, when the link goes to another one. Text that is no address says nothing.
+    public static func otherSite(namedIn text: String, than url: URL) -> String? {
+        guard let target = site(of: url),
+              let match = text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /(?i)(https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,})(?::\d+)?(?:[\/?#]\S*)?/) else { return nil }
+        let host = String(match.2)
+        // "report.pdf" and "Node.js" have the form of an address too.
+        if match.1 == nil, let ending = host.split(separator: ".").last, fileEndings.contains(ending.lowercased()) { return nil }
+        guard let named = URL(string: "https://\(host)").flatMap(site) else { return nil }
+        return named == target ? nil : host
+    }
+    private static let fileEndings: Set = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "ics", "zip", "jpg", "jpeg", "png", "gif", "svg", "html", "js", "ts", "json", "xml", "md", "py", "sh", "swift"]
+
+    /// The part of an address its owner registered: "example.fi" of "mail.example.fi".
+    /// shortcut: knows the usual endings of two parts, such as "co.uk". The public suffix list has all of them.
+    private static func site(of url: URL) -> String? {
+        guard let parts = url.host(percentEncoded: false)?.lowercased().split(separator: "."), let first = parts.first, !first.isEmpty else { return nil }
+        return parts.suffix(parts.count > 2 && ["co", "com", "org", "net", "gov", "gob", "ac", "edu", "or", "ne"].contains(parts[parts.count - 2]) ? 3 : 2).joined(separator: ".")
+    }
+
     /// Plain text as HTML, with its web addresses as links. They are looked for before anything is escaped, or the "&gt;" after one would count as part of it.
     private static func linked(_ text: String) -> String {
         var result = "", rest = text.startIndex

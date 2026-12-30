@@ -9,11 +9,22 @@ struct MailWebView {
     @Binding var height: CGFloat
     /// Finds an image inside the message by its content id.
     let inline: (String) async -> (Data, String)?
-    let mailto: (URL) -> Void
+    /// Told the address of the link under the pointer, and an empty text when there is none.
+    var hover: (String) -> Void = { _ in }
+    /// Follows a link, given with its text.
+    let open: (_ url: URL, _ text: String) -> Void
 
     #if os(macOS)
     private static let fit = ""
+    private static let point = """
+        let hovered = '';
+        const hover = url => { if (url !== hovered) webkit.messageHandlers.page.postMessage(hovered = url); };
+        addEventListener('mouseover', event => hover(String(link(event)?.href ?? '')), true);
+        document.documentElement.addEventListener('mouseleave', () => hover(''));
+        """
     #else
+    /// A finger does not point. It presses long, which brings up a menu.
+    private static let point = ""
     /// Shrinks a page that is wider than the screen, such as a newsletter, so that all of it shows. Zooming in still works.
     private static let fit = """
         if (innerWidth !== width) { width = innerWidth; document.body.style.zoom = ''; }
@@ -22,13 +33,18 @@ struct MailWebView {
         """
     #endif
 
-    /// Reports the height of the page. It runs in its own script world, out of reach of the mail.
+    /// Reports the height of the page and the link under the pointer, and remembers the text of the last link that was clicked.
+    /// It runs in its own script world, out of reach of the mail.
     private static let measure = WKUserScript(source: """
         let width = 0;
         new ResizeObserver(() => {
         \(fit)
-        webkit.messageHandlers.height.postMessage(Math.ceil(document.documentElement.getBoundingClientRect().height));
+        webkit.messageHandlers.page.postMessage(Math.ceil(document.documentElement.getBoundingClientRect().height));
         }).observe(document.documentElement);
+        let clicked = '';
+        const link = event => event.target.closest?.('a[href], area[href]');
+        for (const type of ['click', 'auxclick']) addEventListener(type, event => { clicked = link(event)?.innerText ?? ''; }, true);
+        \(point)
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
 
     private func makeView(_ coordinator: Coordinator) -> WKWebView {
@@ -37,7 +53,7 @@ struct MailWebView {
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.setURLSchemeHandler(coordinator, forURLScheme: "cid")
         config.userContentController.addUserScript(Self.measure)
-        config.userContentController.add(WeakHandler(coordinator), contentWorld: .defaultClient, name: "height")
+        config.userContentController.add(WeakHandler(coordinator), contentWorld: .defaultClient, name: "page")
         #if os(macOS)
         let view = PassThroughWebView(frame: .zero, configuration: config)
         view.setValue(false, forKey: "drawsBackground")
@@ -49,8 +65,6 @@ struct MailWebView {
         view.scrollView.contentInsetAdjustmentBehavior = .never
         // The conversation scrolls, not the message in it. Mail that is zoomed in can still move sideways.
         view.scrollView.bounces = false
-        // A preview would load the page a link points at, and tell its site.
-        view.allowsLinkPreview = false
         view.scrollView.showsVerticalScrollIndicator = false
         coordinator.follow(view.scrollView)
         #endif
@@ -78,6 +92,7 @@ struct MailWebView {
         init(_ parent: MailWebView) { self.parent = parent }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let link = message.body as? String { return parent.hover(link) }
             guard let height = message.body as? Double, height > 0 else { return }
             pageHeight = height
             resize()
@@ -108,15 +123,35 @@ struct MailWebView {
                 loading = false
                 return .allow
             }
-            if action.navigationType == .linkActivated { open(action.request.url) }
+            if action.navigationType == .linkActivated { open(action.request.url, in: webView) }
             return .cancel
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if action.navigationType == .linkActivated { open(action.request.url) }
+            if action.navigationType == .linkActivated { open(action.request.url, in: webView) }
             return nil
         }
+
+        #if os(iOS)
+        /// Shows where a link goes. The system's own preview would load the page and tell its site.
+        func webView(_ webView: WKWebView, contextMenuConfigurationFor element: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
+            guard let url = element.linkURL else { return nil }
+            return UIContextMenuConfiguration(identifier: nil) {
+                let page = UIHostingController(rootView: Text(url.absoluteString).lineLimit(8).padding(16).frame(width: 320, alignment: .leading))
+                page.preferredContentSize = page.sizeThatFits(in: CGSize(width: 320, height: 400))
+                return page
+            } actionProvider: { [parent] _ in
+                UIMenu(children: [
+                    UIAction(title: "Open Link", image: UIImage(systemName: "safari")) { _ in parent.open(url, "") },
+                    UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in Platform.copy(url.absoluteString) },
+                ])
+            }
+        }
+
+        /// A tap on the preview does not open the page either.
+        func webView(_ webView: WKWebView, contextMenuForElement element: WKContextMenuElementInfo, willCommitWithAnimator animator: any UIContextMenuInteractionCommitAnimating) {}
+        #endif
 
         /// The system can stop the process that draws the page, for example when memory is short. A page that stops it itself is not tried again.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -126,12 +161,11 @@ struct MailWebView {
         }
         private var revived = Date.distantPast
 
-        private func open(_ url: URL?) {
-            guard let url else { return }
-            switch url.scheme?.lowercased() {
-            case "http", "https", "tel": Platform.open(url)
-            case "mailto": parent.mailto(url)
-            default: break
+        private func open(_ url: URL?, in view: WKWebView) {
+            guard let url, ["http", "https", "tel", "mailto"].contains(url.scheme?.lowercased()) else { return }
+            Task {
+                let text = try? await view.callAsyncJavaScript("return clicked", contentWorld: .defaultClient) as? String
+                parent.open(url, text ?? "")
             }
         }
 

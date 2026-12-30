@@ -45,6 +45,13 @@ struct ThreadView: View {
             .background(LinearGradient(colors: [Style.colors(for: Address(thread.newest.sender).email)[0].opacity(theme.scheme == .standard ? 0.15 : 0), .clear],
                                        startPoint: .top, endPoint: .center).ignoresSafeArea())
             .washed()
+            .overlay(alignment: .bottomLeading) {
+                if !model.hoveredLink.isEmpty {
+                    Text(model.hoveredLink).font(.callout).lineLimit(1).truncationMode(.middle).padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(.regularMaterial, in: .capsule).padding(10).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onDisappear { model.hoveredLink = "" }
             .onAppear {
                 // The unread messages open, or the last one when all are read.
                 let unread = thread.messages.filter { !$0.read }
@@ -85,6 +92,8 @@ struct MessageView: View {
     @State private var showDetails = false
     @State private var showSender = false
     @State private var showRules = false
+    /// A link whose text names another site than the one it goes to.
+    @State private var doubt: (url: URL, named: String)?
 
     @State private var pages = Pages()
 
@@ -135,6 +144,7 @@ struct MessageView: View {
                     #endif
                     if message.starred { Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption) }
                     Text(message.date, format: Self.dateFormat).font(.callout).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                    if expanded, !message.draft { answerMenu }
                 }
                 #if os(iOS)
                 if expanded, !sender.name.isEmpty { Text(sender.email).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
@@ -144,7 +154,6 @@ struct MessageView: View {
                         Text(showDetails ? details : recipients)
                             .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(showDetails ? nil : 1)
                     }.buttonStyle(.plain).help(showDetails ? "Hide addresses" : "Show addresses")
-                    if expanded, !message.draft { answerMenu }
                 } else {
                     Text(HTML.plainText(message.preview)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -161,15 +170,6 @@ struct MessageView: View {
     private static let dateFormat = Date.FormatStyle.dateTime.day().month(.defaultDigits).hour().minute()
     #endif
 
-    @ViewBuilder private var ruleButton: some View {
-        if !rules.isEmpty {
-            Button(rules.count == 1 ? rules[0].rule?.name ?? "" : "\(rules.count) rules", systemImage: "wand.and.sparkles") { showRules = true }
-                .buttonStyle(.borderless).font(.callout).lineLimit(1).help("Why Inbox Zero's rules acted on this")
-                .popover(isPresented: $showRules, arrowEdge: .bottom) {
-                    RulePanel(runs: rules) { showRules = false; model.assistant.ask($0, only: message.accountId) }
-                }
-        }
-    }
     /// The toolbar answers the newest message. This one answers the message it stands on.
     private var answerMenu: some View {
         Menu("Answer This Message", systemImage: MailAction.reply.icon) {
@@ -180,6 +180,15 @@ struct MessageView: View {
         .labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.borderless).fixedSize().contentShape(.rect.inset(by: -12)).help("Answer this message")
     }
 
+    @ViewBuilder private var ruleButton: some View {
+        if !rules.isEmpty {
+            Button(rules.count == 1 ? rules[0].rule?.name ?? "" : "\(rules.count) rules", systemImage: "wand.and.sparkles") { showRules = true }
+                .buttonStyle(.borderless).font(.callout).lineLimit(1).help("Why Inbox Zero's rules acted on this")
+                .popover(isPresented: $showRules, arrowEdge: .bottom) {
+                    RulePanel(runs: rules) { showRules = false; model.assistant.ask($0, only: message.accountId) }
+                }
+        }
+    }
 
     private var recipients: String {
         let all = (message.recipients + message.cc).map { Address($0).short }
@@ -214,11 +223,13 @@ struct MessageView: View {
                 }
                 .font(.callout).controlSize(.small)
             }
-            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }) { link in
-                app.openComposer(ComposeRequest(accountId: message.accountId, mailto: link))
-            }
+            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, hover: { model.hoveredLink = $0 }, open: follow)
             .frame(height: height)
             .clipShape(.rect(cornerRadius: 10))
+            .alert("This Link Goes Elsewhere", isPresented: Binding { doubt != nil } set: { if !$0 { doubt = nil } }, presenting: doubt) { doubt in
+                Button("Open \(doubt.url.host(percentEncoded: false) ?? "Link")") { Platform.open(doubt.url) }
+                Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            } message: { doubt in Text("The text says \(doubt.named), but the link goes to \(doubt.url.host(percentEncoded: false) ?? doubt.url.absoluteString).") }
             if translation == nil, !isFirst, page.hasQuote {
                 Button(showQuote ? "Hide Quoted Text" : "Show Quoted Text", systemImage: "ellipsis") { showQuote.toggle() }
                     .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule)
@@ -238,6 +249,11 @@ struct MessageView: View {
                 Button("Try Again") { Task { await fetch() } }
             }
         } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60) }
+    }
+
+    private func follow(_ url: URL, text: String) {
+        if url.scheme?.lowercased() == "mailto" { return app.openComposer(ComposeRequest(accountId: message.accountId, mailto: url)) }
+        if let named = HTML.otherSite(namedIn: text, than: url) { doubt = (url, named) } else { Platform.open(url) }
     }
 
     private func load() async {

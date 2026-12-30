@@ -97,7 +97,7 @@ struct ComposeExtras: View {
                 if showBelow {
                     ScrollView {
                         MailWebView(html: HTML.document(html: model.signature + model.quote, text: nil, remoteContent: false, showQuote: true),
-                                    height: $belowHeight, inline: { _ in nil }, mailto: { _ in }).frame(height: belowHeight)
+                                    height: $belowHeight, inline: { _ in nil }, open: { url, _ in if url.scheme?.lowercased() != "mailto" { Platform.open(url) } }).frame(height: belowHeight)
                     }.frame(maxHeight: 200)
                 }
             }
