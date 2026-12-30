@@ -23,6 +23,8 @@ targets:
       - path: Resources/AppIcon.icon
         buildPhase: resources
       - path: Resources/Phone.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: NollaCore
       - target: Share
@@ -53,7 +55,11 @@ targets:
     type: app-extension
     platform: iOS
     deploymentTarget: "26.0"
-    sources: [Sources/Share, Sources/Nolla/SharedMail.swift]
+    sources:
+      - path: Sources/Share
+      - path: Sources/Nolla/SharedMail.swift
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     info:
       path: build/Share-Info.plist
       properties:
