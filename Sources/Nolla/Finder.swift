@@ -75,7 +75,8 @@ struct FindBar: View {
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless)
         .padding(.horizontal, 14).padding(.vertical, 9)
-        .glassEffect(.regular, in: .capsule)
+        // Glass would let the text of the mail through.
+        .background(.thickMaterial, in: .capsule)
         .padding(.horizontal, 12).padding(.vertical, 8)
         .onChange(of: finder.asked, initial: true) { focused = true }
     }
