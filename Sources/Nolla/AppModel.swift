@@ -508,7 +508,9 @@ final class AppModel {
         let request = UNNotificationRequest(identifier: message.id, content: content, trigger: date.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false) })
         // The server may have told of it already.
         let isTold = await center.deliveredNotifications().contains { $0.request.content.userInfo["messageId"] as? String == message.id }
-        if isTold { center.removePendingNotificationRequests(withIdentifiers: [message.id]) } else { try? await center.add(request) }
+        // One that waits for its time stays when another of the same name is shown at once.
+        center.removePendingNotificationRequests(withIdentifiers: [message.id])
+        if !isTold { try? await center.add(request) }
     }
 
     /// Opens a message that was chosen in the system's search.
