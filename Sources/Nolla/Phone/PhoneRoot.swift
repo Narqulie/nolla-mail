@@ -57,15 +57,19 @@ struct PhoneRoot: View {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.start()
             takePendingThread()
+            takePendingSearch()
             takeShared()
         }
         .onChange(of: app.accounts) {
             model.observe()
             takeShared()
             takePendingThread()
+            takePendingSearch()
         }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
         .onChange(of: app.pendingThread) { takePendingThread() }
+        .onChange(of: app.pendingSearch) { takePendingSearch() }
+        .modifier(SpotlightAnswers())
         .onChange(of: model.opened) {
             guard model.opened != nil else { return }
             showsList = true
@@ -118,6 +122,11 @@ struct PhoneRoot: View {
         guard let folder = SharedMail.folder else { return }
         taken = mail.id
         app.openComposer(ComposeRequest(accountId: account, shared: mail, in: folder))
+    }
+
+    private func takePendingSearch() {
+        if app.pendingSearch != nil { (composing, model.panel, model.assistant.isOpen, showsList) = (nil, nil, false, true) }
+        model.takePendingSearch()
     }
 
     private func takePendingThread() {

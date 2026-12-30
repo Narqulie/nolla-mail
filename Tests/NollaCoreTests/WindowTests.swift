@@ -285,6 +285,54 @@ import Testing
         #expect(photos.files == ["At 12.30.15.jpeg", "Beach.jpeg", "a.jpg"])
     }
 
+    /// What the system's search has to learn: new mail, changes that show there, and mail that has gone.
+    @Test func spotlightHearsOfEveryChange() async throws {
+        func work() async throws -> (mail: [String], gone: [String]) {
+            var mail: Set<String> = [], gone: Set<String> = []
+            while let batch = try await db.spotlightBatch(limit: 2) {
+                mail.formUnion(batch.mail.map(\.id)); gone.formUnion(batch.gone)
+                try await db.spotlightDone(batch)
+            }
+            return (mail.sorted(), gone.sorted())
+        }
+        _ = try await work()
+        try await add("1", thread: "t", from: "Ada")
+        try await add("2", thread: "t", from: "Bo")
+        try await add("3", thread: "t", roles: "\"trash\"", from: "Cy")
+        #expect(try await work() == (["1", "2"], ["a/3"]))
+        // Reading changes nothing there.
+        try await db.pool.write { try $0.execute(sql: "UPDATE message SET read = 1 - read, inbox = 1 - inbox, starred = 1") }
+        #expect(try await db.spotlightBatch() == nil)
+        try await add("1", thread: "t", roles: "\"spam\"", from: "Ada")
+        try await db.pool.write { try $0.execute(sql: "DELETE FROM message WHERE id = '2'") }
+        // A change that comes while a batch is on its way stays for the next.
+        let batch = try #require(try await db.spotlightBatch())
+        #expect(batch.mail.isEmpty && batch.gone.sorted() == ["a/1", "a/2"])
+        try await add("1", thread: "t", from: "Ada")
+        try await db.spotlightDone(batch)
+        #expect(try await work() == (["1"], []))
+        try await db.spotlightAgain()
+        #expect(try await work().mail == ["1"])
+        let item = Spotlight.item(try #require(try await db.message(anyOf: ["1"], account: "a")))
+        #expect(item.uniqueIdentifier == "a/1" && item.attributeSet.title == "(no subject)" && item.attributeSet.authorNames == ["Ada"])
+        try await db.eraseAll()
+        #expect(try await db.spotlightBatch() == nil)
+    }
+
+    @Test func mailFromTheSystemsSearchOpens() async throws {
+        try await add("1", thread: "t1")
+        app.open(spotlight: "a/1")
+        for _ in 0..<100 where app.pendingThread == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.pendingThread == ThreadID(accountId: "a", threadId: "t1"))
+        app.open(spotlight: "a/gone")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.isError == true)
+        app.pendingSearch = "Ada"
+        let window = WindowModel(app: app)
+        window.takePendingSearch()
+        #expect(window.searchText == "Ada" && app.pendingSearch == nil)
+    }
+
     @Test func aRowIsUnreadForWhatIsInTheInbox() async throws {
         func thread() async throws -> ThreadSummary { let id = ThreadID(accountId: "a", threadId: "t"); return ThreadSummary(id: id, latest: .max, messages: try await db.messages(in: id), labelIds: []) }
         try await add("1", thread: "t", roles: "", read: false)

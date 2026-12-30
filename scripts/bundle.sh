@@ -3,7 +3,7 @@
 # SIGN_ID picks the codesign identity. A stable one keeps Keychain access between builds; "-" signs ad hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=${VERSION:-0.4.0}
+VERSION=${VERSION:-0.5.0}
 CONFIG=${CONFIG:-release}
 SIGN_ID=${SIGN_ID:-Apple Development}
 # A development build is an app of its own, so that trying it does not touch the settings of the installed one.
@@ -30,6 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Mail link</string><key>CFBundleTypeRole</key><string>Editor</string><key>CFBundleURLSchemes</key><array><string>mailto</string></array></dict></array>
+<key>CoreSpotlightContinuation</key><true/>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHumanReadableCopyright</key><string>GNU AGPL v3. Not affiliated with Inbox Zero Inc.</string>

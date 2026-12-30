@@ -191,6 +191,20 @@ public final class MailDatabase: Sendable {
         migrator.registerMigration("v6") { db in
             try db.execute(sql: "ALTER TABLE account ADD COLUMN signatureChoice TEXT")
         }
+        migrator.registerMigration("v7") { db in
+            // Mail that the system's search does not have as it is now, or should no longer have. A message can be in it more than
+            // once, so that a change during the work is not lost.
+            try db.execute(sql: """
+                CREATE TABLE spotlight (seq INTEGER PRIMARY KEY AUTOINCREMENT, accountId TEXT NOT NULL, id TEXT NOT NULL);
+                CREATE TRIGGER message_spotlight_update AFTER UPDATE ON message
+                    WHEN old.subject != new.subject OR old.preview != new.preview OR old.sender != new.sender OR old.receivedAt != new.receivedAt
+                        OR old.trash != new.trash OR old.spam != new.spam OR old.draft != new.draft OR old.hidden != new.hidden
+                    BEGIN INSERT INTO spotlight (accountId, id) VALUES (new.accountId, new.id); END;
+                CREATE TRIGGER message_spotlight_delete AFTER DELETE ON message
+                    BEGIN INSERT INTO spotlight (accountId, id) VALUES (old.accountId, old.id); END;
+                INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC;
+                """)
+        }
         return migrator
     }
 
@@ -433,9 +447,43 @@ public final class MailDatabase: Sendable {
 
     public func eraseAll() async throws {
         try await pool.write { db in
-            for table in ["message", "stream", "operation", "keptMessage", "account"] { try db.execute(sql: "DELETE FROM \(table)") }
+            for table in ["message", "stream", "operation", "keptMessage", "account", "spotlight"] { try db.execute(sql: "DELETE FROM \(table)") }
         }
         try await pool.vacuum()
+    }
+
+    // MARK: The system's search
+
+    public struct SpotlightBatch: Sendable { public var mail: [Message], gone: [String]; var last: Int64 }
+
+    public static func spotlightId(_ message: String, account: String) -> String { "\(account)/\(message)" }
+
+    /// Changes whenever there is more for the system's search to learn.
+    public func spotlightMark() -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<Int64?>>> {
+        ValueObservation.tracking { try Int64.fetchOne($0, sql: "SELECT MAX(seq) FROM spotlight") }.removeDuplicates()
+    }
+
+    /// The next messages to add and the ids to take away. Nil when nothing is left.
+    public func spotlightBatch(limit: Int = 100) async throws -> SpotlightBatch? {
+        try await pool.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM spotlight ORDER BY seq LIMIT ?", arguments: [limit])
+            guard let last = rows.last?["seq"] as Int64? else { return nil }
+            let mail = try Message.fetchAll(db, sql: """
+                SELECT * FROM message WHERE trash = 0 AND spam = 0 AND draft = 0 AND hidden = 0
+                AND (accountId, id) IN (SELECT accountId, id FROM spotlight ORDER BY seq LIMIT ?)
+                """, arguments: [limit])
+            let shown = Set(mail.map { Self.spotlightId($0.id, account: $0.accountId) })
+            return SpotlightBatch(mail: mail, gone: Array(Set(rows.map { Self.spotlightId($0["id"], account: $0["accountId"]) }).subtracting(shown)), last: last)
+        }
+    }
+
+    public func spotlightDone(_ batch: SpotlightBatch) async throws {
+        try await pool.write { try $0.execute(sql: "DELETE FROM spotlight WHERE seq <= ?", arguments: [batch.last]) }
+    }
+
+    /// Everything goes to the system's search again.
+    public func spotlightAgain() async throws {
+        try await pool.write { try $0.execute(sql: "INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC") }
     }
 
     // MARK: Applying what the server sent

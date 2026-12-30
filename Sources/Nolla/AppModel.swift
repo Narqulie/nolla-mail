@@ -31,6 +31,8 @@ final class AppModel {
     var leftBehind: [KeptMessage] { unsent.filter { kept in !composing.contains { $0.sessionId == kept.id } } }
     /// A conversation a notification asked for. The front mail window takes it.
     var pendingThread: ThreadID?
+    /// What to search for, asked from outside a window.
+    var pendingSearch: String?
     var signedIn: Bool { service != nil }
     /// The mail of the last session is being deleted. A new session would write to the same file, so it has to wait.
     private(set) var erasing = false
@@ -60,6 +62,7 @@ final class AppModel {
     @ObservationIgnored private var undoStack: [(title: String, run: () async -> Void)] = []
     private(set) var undoTitle: String?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var spotlight: Spotlight?
     @ObservationIgnored private var badgeTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var signInSession: ASWebAuthenticationSession?
@@ -122,6 +125,7 @@ final class AppModel {
             let service = MailService(server: Server(baseURL: server, cookie: cookie), database: database)
             self.service = service
             Platform.connected(service, folder: folder)
+            spotlight = Spotlight(database)
             tasks = [
                 Task { [weak self] in
                     do {
@@ -181,6 +185,8 @@ final class AppModel {
         guard let service else { return }
         tasks.forEach { $0.cancel() }
         badgeTask?.cancel()
+        await spotlight?.stop()
+        spotlight = nil
         await Platform.leaving(service)
         await service.stop()
         erasing = erase
@@ -198,6 +204,7 @@ final class AppModel {
             Preview.removeOldFiles()
             if let shared = SharedMail.folder { try? FileManager.default.removeItem(at: shared) }
             if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+            do { try await Spotlight.erase() } catch { show(error) }
             do { try await service.database.eraseAll() } catch { show(error) }
             // The session ends after that. If Nolla is killed before, the next start opens the mailbox, and the user can see
             // that it is still here. The server may be away, and signing out here does not depend on it.
@@ -431,6 +438,17 @@ final class AppModel {
         content.userInfo = ["account": message.accountId, "thread": message.threadId,
                             "code": content.categoryIdentifier == Self.codeCategory ? content.title : ""]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: message.id, content: content, trigger: nil))
+    }
+
+    /// Opens a message that was chosen in the system's search.
+    func open(spotlight id: String) {
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let database = service?.database else { return }
+        Task {
+            if let message = try? await database.message(anyOf: [parts[1]], account: parts[0]) { open(ThreadID(accountId: parts[0], threadId: message.threadId)) } else {
+                show(Toast(text: "This mail is no longer on this \(Platform.device).", isError: true))
+            }
+        }
     }
 
     func open(_ thread: ThreadID) {

@@ -58,15 +58,19 @@ struct MailWindow: View {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.start()
             model.takePendingThread()
+            model.takePendingSearch()
         }
         .onDisappear { model.stop() }
         // Tabs and labels arrive after the first sync, and change in the web app.
         .onChange(of: app.accounts) {
             model.observe()
             model.takePendingThread()
+            model.takePendingSearch()
         }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
         .onChange(of: app.pendingThread) { model.takePendingThread() }
+        .onChange(of: app.pendingSearch) { model.takePendingSearch() }
+        .modifier(SpotlightAnswers())
     }
 
     private var subtitle: String {

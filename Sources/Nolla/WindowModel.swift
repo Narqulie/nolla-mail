@@ -220,6 +220,14 @@ final class WindowModel {
         }
     }
 
+    /// Shows the search that was asked for outside the window. At the start it waits for the accounts.
+    func takePendingSearch() {
+        guard let text = app.pendingSearch, !app.accounts.isEmpty else { return }
+        app.pendingSearch = nil
+        selection = []
+        searchText = text
+    }
+
     /// Opens the conversation of a notification. At the start it waits for the accounts.
     func takePendingThread() {
         guard let thread = app.pendingThread, !app.accounts.isEmpty else { return }
