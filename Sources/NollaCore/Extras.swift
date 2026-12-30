@@ -19,12 +19,29 @@ public struct SendAs: Codable, Hashable, Sendable {
     }
 }
 
+/// A text the user has saved in Inbox Zero, to put into messages.
+public struct Snippet: Codable, Hashable, Sendable, Identifiable {
+    public var id, shortcut, content: String
+
+    /// The text for a message to these people. What is not known about the first of them stays as a blank.
+    public func text(for recipients: String) -> String {
+        guard let first = Address.list(recipients).first.map(Address.init), !first.email.isEmpty else { return content }
+        let known = ["email": first.email, "name": first.name, "first_name": first.name.split(separator: " ").first.map(String.init) ?? ""]
+        return content.replacing(/(?i)\{(email|name|first_name)\}/) { match in
+            let value = known[match.1.lowercased()] ?? ""
+            return value.isEmpty ? String(match.0) : value
+        }
+    }
+}
+
 /// Who the user can write as: addresses and signatures. The last ones are kept, so a message can be started without the server.
 public struct Identity: Codable, Sendable, Equatable {
     public var addresses: [SendAs]
     /// The default signature, empty when there is none.
     public var signature: String
     public var signatures: [Signature]
+    /// Nil when the server did not give them.
+    public var snippets: [Snippet]?
 }
 
 public struct ScheduledMail: Decodable, Hashable, Sendable, Identifiable {
@@ -138,8 +155,9 @@ extension MailService {
     /// Asks the server who the user can write as, and keeps the answer.
     @discardableResult
     public func refreshIdentity(account: String) async throws -> Identity {
-        let (identity, problem) = await askIdentity(account: account)
+        var (identity, problem) = await askIdentity(account: account)
         if let problem { throw problem }
+        if identity.snippets == nil { identity.snippets = try await database.identity(account: account)?.snippets }
         try await database.setIdentity(identity, account: account)
         return identity
     }
@@ -149,10 +167,14 @@ extension MailService {
         struct Signed: Decodable { var signatureHtml: String?; var signatures: [Signature]? }
         struct Addresses: Decodable { var addresses: [SendAs] }
         async let signed: Signed = server.get("/api/user/signature", account: account)
+        struct Saved: Decodable { var snippets: [Snippet] }
         async let addressed: Addresses = server.get("/api/user/send-as", account: account)
+        async let saved: Saved = server.get("/api/user/snippets", account: account)
         var known = Identity(addresses: [], signature: "", signatures: []), problem: (any Error)?
         do { let answer = try await signed; (known.signature, known.signatures) = (answer.signatureHtml ?? "", answer.signatures ?? []) } catch { problem = error }
         do { known.addresses = try await addressed.addresses } catch { problem = error }
+        // An older server has none, which is no reason to do without the rest.
+        known.snippets = try? await saved.snippets
         return (known, problem)
     }
 
@@ -403,6 +425,8 @@ public enum SendWarning {
         if let blank = text.firstMatch(of: /\[(\p{L}[^\[\]\v]{0,39})\]/) {
             return "There is a blank to fill in: [\(blank.1)]"
         }
+        // From a snippet, when nothing is known about the recipient.
+        if let blank = text.firstMatch(of: /(?i)\{(email|name|first_name)\}/) { return "There is a blank to fill in: \(blank.0)" }
         return nil
     }
 }

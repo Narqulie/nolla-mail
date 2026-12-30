@@ -102,6 +102,9 @@ struct PhoneComposer: View {
                 }
             }
             Button("Continue Writing", systemImage: "sparkles") { continueWriting() }.disabled(model.suggesting)
+            if !model.snippets.isEmpty {
+                Menu("Insert Snippet", systemImage: "curlybraces") { ForEach(model.snippets) { snippet in Button(snippet.shortcut) { insert(snippet) } } }
+            }
             Spacer()
             Button("Hide Keyboard", systemImage: "keyboard.chevron.compact.down") {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -127,6 +130,13 @@ struct PhoneComposer: View {
             view.becomeFirstResponder()
             view.suggest(more, at: place)
         }
+    }
+
+    private func insert(_ snippet: Snippet) {
+        guard let view = editor.view else { return }
+        view.becomeFirstResponder()
+        view.suggest(snippet.text(for: model.to), at: NSMaxRange(view.selectedRange))
+        view.selectedRange = NSRange(location: NSMaxRange(view.selectedRange), length: 0)
     }
 
     private func take(_ items: [PhotosPickerItem]) {

@@ -75,6 +75,7 @@ final class ComposeModel {
     private(set) var accountId = ""
     private(set) var aliases: [SendAs] = []
     private(set) var signatures: [Signature] = []
+    private(set) var snippets: [Snippet] = []
     private(set) var alias: SendAs?
     var sendAt: Date?
     var remindAt: Date?
@@ -263,7 +264,7 @@ final class ComposeModel {
         }
         guard account == accountId else { return }
         aliases = identity?.addresses ?? []
-        (standardSignature, signatures) = (identity?.signature ?? "", identity?.signatures ?? [])
+        (standardSignature, signatures, snippets) = (identity?.signature ?? "", identity?.signatures ?? [], identity?.snippets ?? [])
         let addressed = Set(recipients.map { Address($0).email.lowercased() }).subtracting([""])
         alias = aliases.first { addressed.contains($0.email.lowercased()) } ?? aliases.first(where: \.isDefault)
         mayBeWrongSender = aliases.isEmpty && !addressed.isEmpty && !addressed.contains(sender.email.lowercased())

@@ -270,6 +270,14 @@ private extension Filter {
         #expect(HTML.otherSite(namedIn: text, than: URL(string: url)!) == named)
     }
 
+    @Test func aSnippetIsFilledInForTheFirstRecipient() {
+        let snippet = Snippet(id: "1", shortcut: "hi", content: "Hi {first_name} ({name}, {email}), {other}")
+        #expect(snippet.text(for: "\"Ada Lovelace\" <\(at("ada"))>, \(at("b"))") == "Hi Ada (Ada Lovelace, \(at("ada"))), {other}")
+        #expect(snippet.text(for: at("ada")) == "Hi {first_name} ({name}, \(at("ada"))), {other}")
+        #expect(snippet.text(for: "") == snippet.content)
+        #expect(SendWarning.find(in: "Hi {first_name},", hasFiles: false) != nil && SendWarning.find(in: "f(x) {return}", hasFiles: false) == nil)
+    }
+
     @Test func aQuotationMarkWithAnAccentIsEscaped() {
         #expect(HTML.escape("a\"\u{301}<\u{301}") == "a&quot;\u{301}&lt;\u{301}")
         #expect(HTML.document(html: nil, text: "https://x.fi/\"\u{301}/style=x", remoteContent: false, showQuote: true).contains(#"<a href="https://x.fi/">"#))

@@ -72,6 +72,15 @@ import Testing
         #expect(result.complete && result.full == (found == 14))
     }
 
+    @Test(arguments: [200, 404, 503]) func snippetsStayWhenTheServerDoesNotGiveThem(status: Int) async throws {
+        try await db.setIdentity(Identity(addresses: [], signature: "", signatures: [], snippets: [Snippet(id: "1", shortcut: "old", content: "x")]), account: "a")
+        let service = try await service { _, path in
+            path.hasSuffix("snippets") ? (status, #"{"snippets":[{"id":"2","shortcut":"new","content":"y","updatedAt":"2026-12-30T00:00:00.000Z"}]}"#) : (200, #"{"addresses":[],"signatures":[]}"#)
+        }
+        _ = try await service.refreshIdentity(account: "a")
+        #expect(try await db.identity(account: "a")?.snippets?.map(\.shortcut) == [status == 200 ? "new" : "old"])
+    }
+
     /// The list says above that this mailbox is away. That is no reason to call every search incomplete.
     @Test func aDisconnectedMailboxDoesNotMakeASearchFallShort() async throws {
         let accounts = ["a", "b"].map { Account(id: $0, email: $0, provider: "google", disconnected: $0 == "b") }

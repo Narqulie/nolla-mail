@@ -10,6 +10,7 @@ struct ComposeWindow: View {
     @State private var asking = false
     @State private var choosingImage = false
     @State private var timing = false
+    @State private var choosingSnippet = false
     @State private var picking: Delivery?
 
     private enum Delivery: String, Identifiable { case send, remind; var id: String { rawValue } }
@@ -54,6 +55,7 @@ struct ComposeWindow: View {
                 Button("Continue Writing", systemImage: "sparkles") { continueWriting() }
                     .disabled(model.suggesting).help("Suggest how the text goes on (⌥⌘↩)")
             }
+            if !model.snippets.isEmpty { ToolbarItem { snippetButton } }
             ToolbarSpacer(.fixed)
             ToolbarItem { deliveryButton }
             ToolbarSpacer(.fixed)
@@ -115,6 +117,33 @@ struct ComposeWindow: View {
             view.window?.makeFirstResponder(view)
             view.suggest(more, at: place)
         }
+    }
+
+    private var snippetButton: some View {
+        Button("Insert Snippet", systemImage: "curlybraces") { choosingSnippet = true }
+            .help("Insert a text saved in Inbox Zero")
+            .popover(isPresented: $choosingSnippet, arrowEdge: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(model.snippets) { snippet in
+                            Button { choosingSnippet = false; insert(snippet) } label: {
+                                VStack(alignment: .leading) {
+                                    Text(snippet.shortcut)
+                                    Text(snippet.content).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(14)
+                }
+                .frame(width: 290).frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+            }
+    }
+
+    private func insert(_ snippet: Snippet) {
+        guard let view = editor.view else { return }
+        view.window?.makeFirstResponder(view)
+        view.suggest(snippet.text(for: model.to), at: NSMaxRange(view.selectedRange()))
+        view.setSelectedRange(NSRange(location: NSMaxRange(view.selectedRange()), length: 0))
     }
 
     private var deliveryButton: some View {
