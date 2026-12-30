@@ -262,6 +262,11 @@ private extension Filter {
         #expect(page.contains(##"&lt;<a href="https://x.fi/a">https://x.fi/a</a>&gt; and &quot;<a href="https://x.fi/b">https://x.fi/b</a>&quot;."##))
     }
 
+    @Test func aQuotationMarkWithAnAccentIsEscaped() {
+        #expect(HTML.escape("a\"\u{301}<\u{301}") == "a&quot;\u{301}&lt;\u{301}")
+        #expect(HTML.document(html: nil, text: "https://x.fi/\"\u{301}/style=x", remoteContent: false, showQuote: true).contains(#"<a href="https://x.fi/">"#))
+    }
+
     @Test func addresses() {
         #expect(Address.list(#""Lovelace, Ada" <ada@example.com>, b@x.fi"#).count == 2)
         #expect(Address(#""Lovelace, Ada" <ada@example.com>"#).name == "Lovelace, Ada")
@@ -294,7 +299,9 @@ private extension Filter {
     }
 
     @Test @MainActor func readingADraftKeepsRemoteContentOut() {
-        for draft in [#"<p title=">" style="background:url(https://x)">Hi</p>"#, #"<p a" b=">" style="background:url(https://x)">Hi</p>"#, #"<a href="https://y>" style="background:url(https://x)">Hi</a>"#] {
+        for draft in [#"<p title=">" style="background:url(https://x)">Hi</p>"#, #"<p a" b=">" style="background:url(https://x)">Hi</p>"#, #"<a href="https://y>" style="background:url(https://x)">Hi</a>"#,
+                      // To Swift a quotation mark with an accent on it is another character. To a browser it still ends the address.
+                      "<a href=\"https://y\"\u{301} style=background:url(https://x) \">Hi</a>"] {
             #expect(!RichText.withoutRemote(draft, images: []).contains(/<[^>]*https:\/\/x/), "\(draft)")
         }
         #expect(RichText.html(RichText.read(#"<p style="background:url(https://x/a)">Hi<img src="https://x/b.gif"></p>"#)) == "<div>Hi</div>")

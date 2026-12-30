@@ -131,8 +131,8 @@ extension HTML {
             case .note: out.append(UInt8(ascii: " "))
             case .tag(let name, let closing, let range):
                 let tag = String(decoding: walk.bytes[range], as: UTF8.self)
-                let link = name == "a" && !closing ? tag.firstMatch(of: /(?i)[\s\/]href\s*+=\s*+(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/) : nil
-                let address = (link?.1 ?? link?.2 ?? link?.3).map { " href=\"\($0.replacing("\"", with: "&quot;"))\"" } ?? ""
+                let link = name == "a" && !closing ? tag.firstMatch(of: /(?i)[\s\/]href\s*+=\s*+(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/.matchingSemantics(.unicodeScalar)) : nil
+                let address = (link?.1 ?? link?.2 ?? link?.3).map { " href=\"\($0.replacingOccurrences(of: "\"", with: "&quot;", options: .literal))\"" } ?? ""
                 out += "<\(closing ? "/" : "")\(name)\(address)>".utf8
             }
         }

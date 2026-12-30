@@ -3,9 +3,9 @@ import Foundation
 /// Small text transforms for mail bodies. Safety in the reader does not rest on these: scripts are off, a content
 /// policy blocks the network, and links open in the browser.
 public enum HTML {
+    /// A sign with an accent on it is another character to Swift, and the same sign to a browser. Hence "literal".
     public static func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;")].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
     }
 
     /// Whether showing the message in full would contact other servers.
@@ -106,7 +106,7 @@ public enum HTML {
     /// Plain text as HTML, with its web addresses as links. They are looked for before anything is escaped, or the "&gt;" after one would count as part of it.
     private static func linked(_ text: String) -> String {
         var result = "", rest = text.startIndex
-        for match in text.matches(of: /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/) {
+        for match in text.matches(of: /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/.matchingSemantics(.unicodeScalar)) {
             let link = escape(String(match.output))
             result += escape(String(text[rest..<match.range.lowerBound])) + "<a href=\"\(link)\">\(link)</a>"
             rest = match.range.upperBound
