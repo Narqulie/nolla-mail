@@ -73,6 +73,8 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         guard let service = AppModel.shared.service else { return done(.noData) }
         Task {
             await service.catchUp(within: 25)
+            // The server tells of some mail a little after Nolla does.
+            await AppModel.shared.tidyNotifications()
             // The app sleeps again once iOS hears that it is done, so its notifications go out first.
             try? await Task.sleep(for: .milliseconds(500))
             done(.newData)

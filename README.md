@@ -4,7 +4,7 @@
 
 Nolla is a native Mac mail app for a self-hosted [Inbox Zero](https://github.com/elie222/inbox-zero) server. It is written in Swift and SwiftUI and replaces Inbox Zero's Electron app. *Nolla* is Finnish for zero.
 
-There is also an iPhone app for iOS 26 or later, built from the same code. See [development](docs/development.md#iphone).
+There is also an iPhone app for iOS 26 or later, built from the same code. Other apps can share photos, files and pages to it. See [development](docs/development.md#iphone).
 
 ![The split inbox with an open conversation](docs/images/inbox.png)
 

@@ -135,7 +135,7 @@ final class AppModel {
                     do { for try await unsent in database.unsent().values(in: database.pool) { self?.unsent = unsent } } catch { self?.show(error) }
                 },
                 Task(priority: .utility) { try? await database.indexAgain() },
-                Task { [weak self] in do { for try await _ in database.unreadMark().values(in: database.pool) { await self?.tidyNotifications(database) } } catch {} },
+                Task { [weak self] in do { for try await _ in database.unreadMark().values(in: database.pool) { await self?.tidyNotifications() } } catch {} },
                 Task { [weak self] in for await event in service.events { self?.handle(event) } },
                 Task { [weak self] in
                     try? await service.startOffline()
@@ -353,13 +353,19 @@ final class AppModel {
     }
 
     /// Takes away the notifications of mail that was read, archived or deleted, here or on another device.
-    private func tidyNotifications(_ database: MailDatabase) async {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+    func tidyNotifications() async {
+        guard Bundle.main.bundleIdentifier != nil, let database = service?.database else { return }
         let center = UNUserNotificationCenter.current()
         var done: [String] = []
-        for request in await center.deliveredNotifications().map(\.request) {
+        let requests = await center.deliveredNotifications().map(\.request), shown = Set(requests.map(\.identifier))
+        for request in requests {
             let info = request.content.userInfo
-            // One the server made does not say which message it is about.
+            if let id = info["messageId"] as? String, let account = info["emailAccountId"] as? String {
+                // The server told of it. It can be faster than the mail, which is then not here yet.
+                guard let known = try? await database.message(anyOf: [id], account: account) else { continue }
+                if shown.contains(id) || known.read || !known.inbox { done.append(request.identifier) }
+            }
+            // The server's login codes do not say which message they are from.
             guard let account = info["account"] as? String else { continue }
             let ids = info["messages"] as? [String] ?? [request.identifier]
             if let left = try? await database.unread(among: ids, account: account), left.isEmpty { done.append(request.identifier) }
@@ -403,22 +409,28 @@ final class AppModel {
 
     private func notify(_ messages: [Message]) {
         guard notifies else { return }
-        for message in messages.suffix(5) {
-            let content = UNMutableNotificationContent()
-            let sender = Address(message.sender).display
-            content.title = sender
-            content.subtitle = message.subject
-            content.body = message.preview
-            if let code = LoginCode.find(subject: message.subject, preview: HTML.plainText(message.preview)) {
-                (content.title, content.subtitle, content.body) = (code, "", "\(sender): \(message.subject)")
-                content.categoryIdentifier = Self.codeCategory
-            }
-            content.sound = .default
-            content.threadIdentifier = message.accountId
-            content.userInfo = ["account": message.accountId, "thread": message.threadId,
-                                "code": content.categoryIdentifier == Self.codeCategory ? content.title : ""]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: message.id, content: content, trigger: nil))
+        Task {
+            // The server may have told of it already.
+            let told = Set(await UNUserNotificationCenter.current().deliveredNotifications().compactMap { $0.request.content.userInfo["messageId"] as? String })
+            for message in messages.suffix(5) where !told.contains(message.id) { tell(message) }
         }
+    }
+
+    private func tell(_ message: Message) {
+        let content = UNMutableNotificationContent()
+        let sender = Address(message.sender).display
+        content.title = sender
+        content.subtitle = message.subject
+        content.body = message.preview
+        if let code = LoginCode.find(subject: message.subject, preview: HTML.plainText(message.preview)) {
+            (content.title, content.subtitle, content.body) = (code, "", "\(sender): \(message.subject)")
+            content.categoryIdentifier = Self.codeCategory
+        }
+        content.sound = .default
+        content.threadIdentifier = message.accountId
+        content.userInfo = ["account": message.accountId, "thread": message.threadId,
+                            "code": content.categoryIdentifier == Self.codeCategory ? content.title : ""]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: message.id, content: content, trigger: nil))
     }
 
     func open(_ thread: ThreadID) {

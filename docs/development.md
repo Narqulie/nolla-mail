@@ -64,6 +64,7 @@ xcrun devicectl device install app --device <udid> build/Device/Build/Products/R
 - UIKit stops the app when a notification delegate's `async` form finishes off the main thread. Use the completion handlers.
 - A card of the assistant has no Send on the iPhone. The server lists it as waiting after another device has sent it.
 - New mail comes when the app is opened, unless the server has an Apple push key. Push also needs an App ID with that capability: build with `PHONE_ENTITLEMENTS=Resources/Phone.entitlements`.
+- With a push key the server wakes the app when a mailbox changes, and tells by itself of mail to reply to and of login codes. The same mail can then have two notifications. The one with a `messageId` is the server's, and it goes when Nolla has its own (`tidyNotifications`). A login code from the server does not say which message it is from, so there the two stay.
 - The share extension (`Sources/Share`) writes what it gets into the app group `group.com.narqulie.nolla` and opens the app with a `nolla-share:` link that carries nothing. `PhoneRoot` looks for it whenever the app comes to the front, and the message deletes the copies once it has read them. A device build needs a profile with that group, which a wildcard profile does not have.
 
 ## Mail HTML

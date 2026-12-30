@@ -19,6 +19,7 @@ struct NollaPhoneApp: App {
             switch phase {
             case .active:
                 Task { await model.service?.checkForMail() }
+                Task { await model.tidyNotifications() }
                 model.refreshSettings()
             case .background: finish()
             default: break
