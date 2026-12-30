@@ -67,6 +67,15 @@ xcrun devicectl device install app --device <udid> build/Device/Build/Products/R
 - TestFlight: raise `CURRENT_PROJECT_VERSION`, archive, export with the method `app-store-connect` and upload. A build works for 90 days.
 - With a push key the server wakes the app when a mailbox changes, and tells by itself of mail to reply to and of login codes. The same mail can then have two notifications. The one with a `messageId` is the server's, and it goes when Nolla has its own (`tidyNotifications`). A login code from the server does not say which message it is from, so there the two stay.
 - The share extension (`Sources/Share`) writes what it gets into the app group `group.com.narqulie.nolla` and opens the app with a `nolla-share:` link that carries nothing. `PhoneRoot` looks for it whenever the app comes to the front, and the message deletes the copies once it has read them. A device build needs a profile with that group, which a wildcard profile does not have.
+- The actions for Siri and Shortcuts (`Phone/Intents.swift`) are only on the iPhone. Xcode writes down what they are for the system, and `swift build`, which builds the Mac app, does not.
+
+## Spotlight
+
+Triggers put every message that is new, changed or gone into the table `spotlight`, and `Spotlight.swift` works that queue off. Whatever changes what a message shows there must be in the update trigger too. Signing out empties the index.
+
+## Find in a conversation
+
+Each message is a page of its own, so `MailWebView.findScript` marks and counts its hits and `Finder` puts the pages in order. The marks are CSS highlights, which leave the page as it is. Text in a drawing (SVG) is counted, but WebKit does not mark it.
 
 ## Mail HTML
 

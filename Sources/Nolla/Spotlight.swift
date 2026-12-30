@@ -18,18 +18,22 @@ final class Spotlight: NSObject {
         super.init()
         Self.index.indexDelegate = self
         task = Task(priority: .utility) {
-            do {
-                for try await _ in database.spotlightMark().values(in: database.pool) {
-                    while let batch = try await database.spotlightBatch() {
-                        try Task.checkCancellation()
-                        try await Self.index.indexSearchableItems(batch.mail.map(Self.item))
-                        if !batch.gone.isEmpty { try await Self.index.deleteSearchableItems(withIdentifiers: batch.gone) }
-                        try await database.spotlightDone(batch)
-                        // Leaves room for the sync, and for the person reading.
-                        try await Task.sleep(for: .milliseconds(100))
+            while !Task.isCancelled {
+                do {
+                    for try await _ in database.spotlightMark().values(in: database.pool) {
+                        while let batch = try await database.spotlightBatch() {
+                            try Task.checkCancellation()
+                            try await Self.index.indexSearchableItems(batch.mail.map(Self.item))
+                            if !batch.gone.isEmpty { try await Self.index.deleteSearchableItems(withIdentifiers: batch.gone) }
+                            try await database.spotlightDone(batch)
+                            // Leaves room for the sync, and for the person reading.
+                            try await Task.sleep(for: .milliseconds(100))
+                        }
                     }
-                }
-            } catch {} // What is left in the queue comes with the next change or the next start.
+                } catch {}
+                // The index did not take it. The queue still has it.
+                try? await Task.sleep(for: .seconds(60))
+            }
         }
     }
 
@@ -40,7 +44,16 @@ final class Spotlight: NSObject {
 
     static func erase() async throws {
         guard Bundle.main.bundleIdentifier != nil, CSSearchableIndex.isIndexingAvailable() else { return }
+        for _ in 0..<3 {
+            do { return try await index.deleteAllSearchableItems() } catch { try? await Task.sleep(for: .milliseconds(500)) }
+        }
         try await index.deleteAllSearchableItems()
+    }
+
+    /// Accounts that are gone. Their messages are in the queue too, which can take minutes.
+    static func forget(_ accounts: Set<String>) {
+        guard Bundle.main.bundleIdentifier != nil, CSSearchableIndex.isIndexingAvailable() else { return }
+        Task { try? await index.deleteSearchableItems(withDomainIdentifiers: Array(accounts)) }
     }
 
     static func item(_ message: Message) -> CSSearchableItem {
@@ -60,16 +73,15 @@ final class Spotlight: NSObject {
 
 /// The system has lost what it had.
 extension Spotlight: CSSearchableIndexDelegate {
-    nonisolated func searchableIndex(_ index: CSSearchableIndex, reindexAllSearchableItemsWithAcknowledgementHandler done: @escaping () -> Void) {
+    nonisolated func searchableIndex(_ index: CSSearchableIndex, reindexAllSearchableItemsWithAcknowledgementHandler done: @escaping () -> Void) { again(nil, done) }
+    nonisolated func searchableIndex(_ index: CSSearchableIndex, reindexSearchableItemsWithIdentifiers ids: [String], acknowledgementHandler done: @escaping () -> Void) { again(ids, done) }
+    private nonisolated func again(_ ids: [String]?, _ done: @escaping () -> Void) {
         let database = database
         nonisolated(unsafe) let done = done
         Task {
-            try? await database.spotlightAgain()
+            try? await database.spotlightAgain(ids)
             done()
         }
-    }
-    nonisolated func searchableIndex(_ index: CSSearchableIndex, reindexSearchableItemsWithIdentifiers ids: [String], acknowledgementHandler done: @escaping () -> Void) {
-        searchableIndex(index, reindexAllSearchableItemsWithAcknowledgementHandler: done)
     }
 }
 

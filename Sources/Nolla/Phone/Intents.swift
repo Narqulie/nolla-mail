@@ -14,6 +14,7 @@ struct NewMessage: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("New message to \(\.$recipient)") { \.$subject; \.$text } }
 
     @MainActor func perform() async throws -> some IntentResult {
+        guard AppModel.shared.signedIn else { throw SignedOut() }
         AppModel.shared.open(mailLink: Self.link(to: recipient, subject: subject, text: text))
         return .result()
     }
@@ -37,9 +38,14 @@ struct SearchMail: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("Search mail for \(\.$text)") }
 
     @MainActor func perform() async throws -> some IntentResult {
+        guard AppModel.shared.signedIn else { throw SignedOut() }
         AppModel.shared.pendingSearch = text
         return .result()
     }
+}
+
+private struct SignedOut: Error, CustomLocalizedStringResourceConvertible {
+    var localizedStringResource: LocalizedStringResource { "Sign in to Nolla first." }
 }
 
 struct Shortcuts: AppShortcutsProvider {

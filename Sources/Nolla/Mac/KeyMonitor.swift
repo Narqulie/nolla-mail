@@ -48,7 +48,7 @@ enum KeyMonitor {
         case "\t": model.moveTab(by: 1)
         case "\u{19}": model.moveTab(by: -1)
         case "\u{1B}":
-            if model.isSearching { model.searchText = "" } else if !model.selection.isEmpty { model.selection = [] } else { return false }
+            if model.finder.isOpen { model.finder.close() } else if model.isSearching { model.searchText = "" } else if !model.selection.isEmpty { model.selection = [] } else { return false }
         default:
             guard let action = MailAction.allCases.first(where: { $0.keys.contains(key) }) else { return false }
             model.run(action)

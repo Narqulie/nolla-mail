@@ -130,6 +130,8 @@ final class AppModel {
                 Task { [weak self] in
                     do {
                         for try await accounts in database.accounts().values(in: database.pool) {
+                            let gone = Set(self?.accounts.map(\.id) ?? []).subtracting(accounts.map(\.id))
+                            if !gone.isEmpty { Spotlight.forget(gone) }
                             self?.accounts = accounts
                             self?.observeBadge()
                         }
@@ -187,6 +189,11 @@ final class AppModel {
         badgeTask?.cancel()
         await spotlight?.stop()
         spotlight = nil
+        // Mail that nobody is signed in for must not show in the system's search. What stays here goes there again after signing in.
+        do {
+            try await Spotlight.erase()
+            if !erase { try await service.database.spotlightAgain() }
+        } catch { show(error) }
         await Platform.leaving(service)
         await service.stop()
         erasing = erase
@@ -204,7 +211,6 @@ final class AppModel {
             Preview.removeOldFiles()
             if let shared = SharedMail.folder { try? FileManager.default.removeItem(at: shared) }
             if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
-            do { try await Spotlight.erase() } catch { show(error) }
             do { try await service.database.eraseAll() } catch { show(error) }
             // The session ends after that. If Nolla is killed before, the next start opens the mailbox, and the user can see
             // that it is still here. The server may be away, and signing out here does not depend on it.

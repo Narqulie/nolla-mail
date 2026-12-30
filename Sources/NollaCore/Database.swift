@@ -197,7 +197,7 @@ public final class MailDatabase: Sendable {
             try db.execute(sql: """
                 CREATE TABLE spotlight (seq INTEGER PRIMARY KEY AUTOINCREMENT, accountId TEXT NOT NULL, id TEXT NOT NULL);
                 CREATE TRIGGER message_spotlight_update AFTER UPDATE ON message
-                    WHEN old.subject != new.subject OR old.preview != new.preview OR old.sender != new.sender OR old.receivedAt != new.receivedAt
+                    WHEN old.subject != new.subject OR old.preview != new.preview OR old.sender != new.sender OR old.recipients != new.recipients OR old.receivedAt != new.receivedAt
                         OR old.trash != new.trash OR old.spam != new.spam OR old.draft != new.draft OR old.hidden != new.hidden
                     BEGIN INSERT INTO spotlight (accountId, id) VALUES (new.accountId, new.id); END;
                 CREATE TRIGGER message_spotlight_delete AFTER DELETE ON message
@@ -481,9 +481,14 @@ public final class MailDatabase: Sendable {
         try await pool.write { try $0.execute(sql: "DELETE FROM spotlight WHERE seq <= ?", arguments: [batch.last]) }
     }
 
-    /// Everything goes to the system's search again.
-    public func spotlightAgain() async throws {
-        try await pool.write { try $0.execute(sql: "INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC") }
+    /// These, or everything, go to the system's search again.
+    public func spotlightAgain(_ ids: [String]? = nil) async throws {
+        try await pool.write { db in
+            guard let ids else { return try db.execute(sql: "INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC") }
+            for parts in ids.map({ $0.split(separator: "/", maxSplits: 1).map(String.init) }) where parts.count == 2 {
+                try db.execute(sql: "INSERT INTO spotlight (accountId, id) VALUES (?, ?)", arguments: [parts[0], parts[1]])
+            }
+        }
     }
 
     // MARK: Applying what the server sent

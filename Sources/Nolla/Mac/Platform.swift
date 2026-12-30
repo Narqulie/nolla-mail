@@ -147,7 +147,7 @@ extension WindowModel {
         }
         Task {
             try? await Task.sleep(for: .milliseconds(350))
-            guard !paletteOpen, panel == nil, let window, window.attachedSheet == nil else { return }
+            guard !paletteOpen, panel == nil, !finder.isOpen, let window, window.attachedSheet == nil else { return }
             window.makeFirstResponder(window.contentView.flatMap(find))
         }
     }

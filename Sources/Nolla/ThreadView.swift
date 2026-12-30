@@ -8,8 +8,30 @@ struct ThreadView: View {
     let model: WindowModel
     @Environment(AppModel.self) private var app
     @State private var expanded: Set<String> = []
+    /// The one that finding opened. It closes again when finding goes on to another.
+    @State private var openedToFind: String?
     @State private var rules: [String: [RuleRun]] = [:]
     @Environment(\.theme) private var theme
+
+    private struct Reading: Equatable { var isOpen: Bool, messages: [String], translation: [String: String]? }
+
+    /// Lets the finder know what each message says, from the top.
+    private func read(_ translation: [String: String]?) async {
+        guard let service = app.service else { return }
+        let reader = PageReader()
+        for message in thread.messages where model.finder.texts[message.id] == nil {
+            var body = try? await service.database.storedBody(message)
+            if body == nil {
+                try? await service.loadBody(message)
+                body = try? await service.database.storedBody(message)
+            }
+            guard !Task.isCancelled else { return }
+            let translated = translation?[message.id]
+            let says = body == nil ? "" : await reader.text(of: HTML.document(html: translated == nil ? body?.html : nil, text: translated ?? body?.text, remoteContent: false, showQuote: false))
+            guard !Task.isCancelled else { return }
+            model.finder.read(says, in: message.id)
+        }
+    }
 
     var body: some View {
         let translation = model.translations[thread.id], finder = model.finder
@@ -56,7 +78,13 @@ struct ThreadView: View {
                 model.hoveredLink = ""
                 finder.close()
             }
-            .onChange(of: finder.isOpen) { if finder.isOpen { expanded = Set(thread.messages.map(\.id)) } }
+            .onChange(of: finder.current?.message) { _, message in
+                guard finder.isOpen else { return openedToFind = nil }
+                if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
+                openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
+                if let message { expanded.insert(message) }
+            }
+            .onChange(of: translation?.texts) { finder.forget() }
             .onChange(of: thread.messages.map(\.id), initial: true) { finder.messages = thread.messages.map(\.id) }
             #if os(macOS)
             .safeAreaBar(edge: .top) { if finder.isOpen { FindBar(finder: finder).frame(maxWidth: 520) } }
@@ -80,6 +108,7 @@ struct ThreadView: View {
                 try await app.service?.completeThread(thread.id, unasked: true)
             } catch {}
         }
+        .task(id: Reading(isOpen: finder.isOpen, messages: thread.messages.map(\.id), translation: translation?.texts)) { if finder.isOpen { await read(translation?.texts) } }
         .task(id: thread.messages.map(\.id)) { rules = (try? await app.service?.ruleRuns(for: thread.messages.filter { !$0.sent && !$0.draft })) ?? rules }
     }
 }

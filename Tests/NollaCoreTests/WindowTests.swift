@@ -313,6 +313,8 @@ import Testing
         #expect(try await work() == (["1"], []))
         try await db.spotlightAgain()
         #expect(try await work().mail == ["1"])
+        try await db.spotlightAgain(["a/1", "a/gone"])
+        #expect(try await work() == (["1"], ["a/gone"]))
         let item = Spotlight.item(try #require(try await db.message(anyOf: ["1"], account: "a")))
         #expect(item.uniqueIdentifier == "a/1" && item.attributeSet.title == "(no subject)" && item.attributeSet.authorNames == ["Ada"])
         try await db.eraseAll()

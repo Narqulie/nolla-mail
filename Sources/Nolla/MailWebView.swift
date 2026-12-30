@@ -38,9 +38,10 @@ struct MailWebView {
 
     /// Reports the height of the page and the link under the pointer, and remembers the text of the last link that was clicked.
     /// It runs in its own script world, out of reach of the mail.
-    private static let measure = WKUserScript(source: """
-        // Mail can hide what "document" offers behind pictures of the same name.
-        const root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document), body = root.querySelector('body');
+    /// Mail can hide what "document" offers behind pictures of the same name.
+    static let rootScript = "const root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);\n"
+    private static let measure = WKUserScript(source: rootScript + """
+        const body = root.querySelector('body');
         let clicked = null;
         const link = event => event.target.closest?.('a[href], area[href]');
         for (const type of ['click', 'auxclick']) addEventListener(type, event => { clicked = link(event)?.innerText ?? null; }, true);
@@ -85,6 +86,7 @@ struct MailWebView {
         guard coordinator.shown != html else { return coordinator.find(in: view) }
         coordinator.shown = html
         coordinator.searched = Search()
+        (coordinator.arrived, coordinator.ready) = (false, false)
         coordinator.loading = true
         view.loadHTMLString(html, baseURL: nil)
     }
@@ -103,13 +105,19 @@ struct MailWebView {
             guard let height = message.body as? Double, height > 0 else { return }
             pageHeight = height
             resize()
+            if arrived, !ready, let view = message.webView {
+                ready = true
+                find(in: view)
+            }
         }
 
+        /// The page has begun to come, and its text is all here. Its pictures can take much longer.
+        var arrived = false, ready = false
         /// What the page was last asked to mark.
         var searched = Search()
         func find(in view: WKWebView) {
             let search = parent.search
-            guard !loading, !view.isLoading, search != searched else { return }
+            guard ready, search != searched else { return }
             searched = search
             Task {
                 let answer = try? await view.callAsyncJavaScript("return find(text, current)", arguments: ["text": search.text, "current": search.current ?? -1], contentWorld: .defaultClient) as? [Any]
@@ -118,7 +126,11 @@ struct MailWebView {
             }
         }
         /// A page that has just come, or come again with its images or its quote, has nothing marked yet.
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { find(in: webView) }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { arrived = true }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            ready = true
+            find(in: webView)
+        }
 
         private var pageHeight = 0.0
         private func resize() {

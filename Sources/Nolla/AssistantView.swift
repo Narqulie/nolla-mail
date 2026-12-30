@@ -5,6 +5,7 @@ struct AssistantView: View {
     let window: WindowModel
     @Bindable var model: AssistantModel
     @FocusState private var writing: Bool
+    @State private var sent = Date.distantPast
 
     var body: some View {
         VStack(spacing: 0) {
@@ -145,7 +146,14 @@ struct AssistantView: View {
                     #endif
                     .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 25))
                 // One button for both, so that it keeps its size and place.
-                Button { if model.busy { model.stop() } else { model.ask(model.draft) } } label: {
+                Button {
+                    guard model.busy else {
+                        sent = .now
+                        return model.ask(model.draft)
+                    }
+                    // The second click of a double-click on Send.
+                    if sent.timeIntervalSinceNow < -0.5 { model.stop() }
+                } label: {
                     Label(model.busy ? "Stop" : "Send", systemImage: model.busy ? "stop.fill" : "arrow.up").frame(width: 20, height: 20)
                 }
                 .buttonStyle(.glassProminent).filledTint().controlSize(.large).help(model.busy ? "Stop" : "Send (Return)")

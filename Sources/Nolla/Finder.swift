@@ -1,16 +1,31 @@
 import NollaCore
 import SwiftUI
+import WebKit
 
-/// Looks for a text in the open conversation. Each message is a page of its own and counts its hits itself.
+/// Looks for a text in the open conversation. `PageReader` reads every message, and only the one with the current hit has to be open:
+/// each open message is a web process of its own, and an iPhone has no room for fifty.
 @Observable
 final class Finder {
     /// One hit: a message, and which of its hits.
     struct Hit: Equatable { var message: String, index: Int }
 
     private(set) var isOpen = false
-    var text = "" { didSet { if text != oldValue { (counts, current, moved) = ([:], nil, false) } } }
+    var text = "" {
+        didSet {
+            guard text != oldValue else { return }
+            (moved, counts) = (false, texts.mapValues { Self.count(text, in: $0) })
+            current = first
+        }
+    }
     /// The messages of the conversation in the order they are shown.
-    @ObservationIgnored var messages: [String] = []
+    @ObservationIgnored var messages: [String] = [] {
+        didSet {
+            for gone in Set(texts.keys).union(counts.keys).subtracting(messages) { (texts[gone], counts[gone]) = (nil, nil) }
+            if !moved || current.map({ !messages.contains($0.message) }) == true { current = first }
+        }
+    }
+    /// What the messages say, as their pages show it.
+    @ObservationIgnored private(set) var texts: [String: String] = [:]
     private var counts: [String: Int] = [:]
     private(set) var current: Hit?
     /// The user has gone on from the first hit.
@@ -18,14 +33,42 @@ final class Finder {
     /// Changes when the cursor should go to the field.
     private(set) var asked = 0
 
+    /// Not known before the messages above it have been read.
+    private var first: Hit? {
+        guard !text.isEmpty, let message = messages.first(where: { counts[$0] != 0 }), counts[message] != nil else { return nil }
+        return Hit(message: message, index: 0)
+    }
     var total: Int { counts.values.reduce(0, +) }
     /// "3 of 12".
     var status: String {
         guard !text.isEmpty else { return "" }
-        guard let current else { return "Not found" }
+        guard let current else { return messages.contains { counts[$0] == nil } ? "Searching" : "Not found" }
         return "\(place(of: current) + 1) of \(total)"
     }
     private func place(of hit: Hit) -> Int { messages.prefix { $0 != hit.message }.reduce(0) { $0 + (counts[$1] ?? 0) } + hit.index }
+
+    /// Counts as `find` in the page does.
+    static func count(_ wanted: String, in text: String) -> Int {
+        let wanted = String(wanted.map { $0.lowercased().utf16.count == $0.utf16.count ? $0.lowercased() : String($0) }.joined()).replacing(/\s+/, with: " ")
+        guard wanted != " ", !wanted.isEmpty else { return 0 }
+        let all = text as NSString
+        var count = 0, from = 0
+        while from < all.length {
+            let hit = all.range(of: wanted, options: .literal, range: NSRange(location: from, length: all.length - from))
+            if hit.location == NSNotFound { break }
+            (count, from) = (count + 1, NSMaxRange(hit))
+        }
+        return count
+    }
+
+    /// A message has been read, or there is no way to.
+    func read(_ says: String, in message: String) {
+        guard isOpen, messages.contains(message) else { return }
+        texts[message] = says
+        if !text.isEmpty { found(Self.count(text, in: says), in: message, for: text) }
+    }
+    /// The messages say something else now, such as a translation.
+    func forget() { texts = [:] }
 
     #if os(macOS)
     /// Keys typed before the field has the cursor, which would act on mail otherwise. Nil when it has.
@@ -45,18 +88,19 @@ final class Finder {
         #endif
     }
     func close() {
-        (isOpen, text) = (false, "")
+        (isOpen, text, texts) = (false, "", [:])
         #if os(macOS)
         held = nil
         #endif
     }
 
-    /// A page has looked. Pages are ready in any order, and until the user goes on, the first hit of the conversation is the one shown.
+    /// A page that is open has looked. It can have more than what was read, such as the mail it quotes.
     func found(_ count: Int, in message: String, for searched: String) {
         guard searched == text, counts[message] != count else { return }
         counts[message] = count
-        if let hit = current, hit.message == message, hit.index >= count { current = nil }
-        if current == nil || !moved { current = messages.first { counts[$0] ?? 0 > 0 }.map { Hit(message: $0, index: 0) } }
+        if !moved || count == 0 && current?.message == message { current = first } else if let hit = current, hit.message == message, hit.index >= count {
+            current?.index = count - 1
+        }
     }
 
     /// Goes to the next hit or the one before, and around at the end.
@@ -75,11 +119,16 @@ final class Finder {
 struct FindBar: View {
     @Bindable var finder: Finder
     @FocusState private var focused: Bool
+    private static let prompt = "Find in conversation"
+    #if os(macOS)
+    /// Another field can have it until this one takes it.
+    private var hasCursor: Bool { ((NSApp.keyWindow?.firstResponder as? NSText)?.delegate as? NSTextField)?.placeholderString == Self.prompt }
+    #endif
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: MailAction.find.icon).foregroundStyle(.secondary)
-            TextField("Find in conversation", text: $finder.text).textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
+            TextField(Self.prompt, text: $finder.text).textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never).submitLabel(.next)
                 #else
@@ -105,10 +154,12 @@ struct FindBar: View {
             await Task.yield()
             focused = true
             #if os(macOS)
-            for _ in 0..<100 where !(NSApp.keyWindow?.firstResponder is NSText) { try? await Task.sleep(for: .milliseconds(10)) }
-            if !Task.isCancelled { finder.release() }
+            for _ in 0..<100 where !hasCursor { try? await Task.sleep(for: .milliseconds(10)) }
+            guard !Task.isCancelled else { return }
+            if hasCursor { finder.release() } else { finder.held = nil }
             #endif
         }
+        .onChange(of: finder.status) { if !finder.status.isEmpty { AccessibilityNotification.Announcement(finder.status).post() } }
     }
 }
 
@@ -119,22 +170,19 @@ extension MailWebView {
     /// Marks hits without a change to the page. A line break or a new block ends a word, and signs without any width are passed over.
     /// Returns how many there are, and how far down the page the current one is, from 0 to 1.
     static let findScript = """
-        const find = (text, current) => {
-          const fold = c => { const low = c.toLowerCase(); return low.length === c.length ? low : c; };
+        const fold = c => { const low = c.toLowerCase(); return low.length === c.length ? low : c; };
+        const read = () => {
           const unseen = /[\\u00AD\\u034F\\u200B-\\u200F\\uFEFF]/, space = /\\s/, blocks = 'p,div,td,th,li,h1,h2,h3,h4,h5,h6,blockquote,pre,table,section,article,center,dd,dt';
-          CSS.highlights.delete('nolla-find'); CSS.highlights.delete('nolla-current');
-          const wanted = fold(text).replace(/\\s+/g, ' ');
-          if (!wanted.trim()) return [0, null];
           const nodes = [], from = [], at = [];
-          let all = '', block = null;
+          let all = '', last = '', block = null;
           const add = (c, node, offset) => {
-            if (c === ' ' && all.endsWith(' ')) return;
-            all += c; from.push(node); at.push(offset);
+            if (c === ' ' && last === ' ') return;
+            all += c; last = c; from.push(node); at.push(offset);
           };
           const walker = Document.prototype.createTreeWalker.call(document, root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
           while (walker.nextNode()) {
             const node = walker.currentNode;
-            if (node.nodeType === 1) { if (node.localName === 'br') add('\\n', -1, 0); continue; }
+            if (!(node instanceof Text)) { if (node.localName === 'br') add('\\n', -1, 0); continue; }
             const parent = node.parentElement;
             if (!parent || !Element.prototype.checkVisibility.call(parent)) continue;
             const now = Element.prototype.closest.call(parent, blocks);
@@ -142,12 +190,18 @@ extension MailWebView {
             const data = node.data, index = nodes.push(node) - 1;
             for (let i = 0; i < data.length; i++) if (!unseen.test(data[i])) add(space.test(data[i]) ? ' ' : fold(data[i]), index, i);
           }
+          return { nodes, from, at, all };
+        };
+        const find = (text, current) => {
+          CSS.highlights.delete('nolla-find'); CSS.highlights.delete('nolla-current');
+          const wanted = Array.from(text, fold).join('').replace(/\\s+/g, ' ');
+          if (!wanted.trim()) return [0, null];
+          const { nodes, from, at, all } = read();
           const every = new Highlight(), one = new Highlight();
           let count = 0, top = null;
           for (let i = all.indexOf(wanted); i >= 0; i = all.indexOf(wanted, i + wanted.length)) {
-            const last = i + wanted.length - 1, range = new Range();
-            if (from[i] < 0 || from[last] < 0) continue;
-            range.setStart(nodes[from[i]], at[i]); range.setEnd(nodes[from[last]], at[last] + 1);
+            const end = i + wanted.length - 1, range = new Range();
+            range.setStart(nodes[from[i]], at[i]); range.setEnd(nodes[from[end]], at[end] + 1);
             if (count++ === current) {
               one.add(range);
               const page = root.getBoundingClientRect(), box = range.getBoundingClientRect();
@@ -158,4 +212,43 @@ extension MailWebView {
           return [count, top];
         };
         """
+}
+
+/// Reads mail as its page would show it, one message after the other in a page nobody sees. It fetches nothing.
+final class PageReader: NSObject, WKNavigationDelegate {
+    private let view: WKWebView
+    private var loading = false
+    private var done: CheckedContinuation<Void, Never>?
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.userContentController.addUserScript(WKUserScript(source: MailWebView.rootScript + MailWebView.findScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        // Mail can hide parts of itself on a narrow page.
+        view = WKWebView(frame: CGRect(x: 0, y: 0, width: Platform.device == "iPhone" ? 390 : 700, height: 600), configuration: config)
+        super.init()
+        view.navigationDelegate = self
+    }
+
+    func text(of html: String) async -> String {
+        await withCheckedContinuation {
+            (done, loading) = ($0, true)
+            view.loadHTMLString(html, baseURL: nil)
+        }
+        return (try? await view.callAsyncJavaScript("return read().all", contentWorld: .defaultClient) as? String) ?? ""
+    }
+
+    private func finish() {
+        done?.resume()
+        done = nil
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        defer { loading = false }
+        return loading && action.targetFrame?.isMainFrame == true ? .allow : .cancel
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { finish() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish() }
 }

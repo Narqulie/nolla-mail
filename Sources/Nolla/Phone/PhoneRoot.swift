@@ -10,8 +10,8 @@ struct PhoneRoot: View {
     @SceneStorage("account") private var savedAccount = ""
     @State private var showsList = true
     @State private var composing: ComposeRequest?
-    /// A message to open once the sheet in front of it is gone.
-    @State private var next: ComposeRequest?
+    /// Messages to open once the sheet in front of them is gone.
+    @State private var next: [ComposeRequest] = []
     /// What another app shared, while the user says which mailbox it goes from.
     @State private var shared: SharedMail?
     /// The one a message was opened for. It is there until the message has read it.
@@ -40,17 +40,21 @@ struct PhoneRoot: View {
         .sheet(isPresented: Bindable(model.assistant).isOpen, onDismiss: composeNext) {
             AssistantView(window: model, model: model.assistant).padding(.top, 8).presentationDragIndicator(.visible).environment(app)
         }
-        .sheet(item: $composing) { PhoneComposer(request: $0).environment(app) }
+        .sheet(item: $composing, onDismiss: composeNext) { PhoneComposer(request: $0).environment(app) }
         // Files are in a draft of one mailbox, so it is chosen before they go there.
         .confirmationDialog("Send From", isPresented: Binding { shared != nil } set: { if !$0 { leaveShared() } }, titleVisibility: .visible, presenting: shared) { mail in
             ForEach(app.accounts) { account in Button(account.account.email) { compose(mail, from: account.id) } }
         }
         .onChange(of: phase) { if phase == .active { takeShared() } }
-        .onChange(of: composing?.id) { if composing == nil { takeShared() } }
+        .onChange(of: composing?.id) { if composing == nil {
+            takeShared()
+            takePendingSearch()
+        } }
         .onAppear {
             app.showComposer = { request in
-                guard model.panel != nil || model.assistant.isOpen else { return composing = request }
-                next = request
+                guard composing != nil || model.panel != nil || model.assistant.isOpen else { return composing = request }
+                next.append(request)
+                if composing != nil { app.show(Toast(text: "Send or close this message first. The new one opens then.", isError: true)) }
                 model.panel = nil
                 model.assistant.isOpen = false
             }
@@ -89,8 +93,7 @@ struct PhoneRoot: View {
     }
 
     private func composeNext() {
-        composing = next ?? composing
-        next = nil
+        if composing == nil, !next.isEmpty { composing = next.removeFirst() }
     }
 
     private func takeShared() {
@@ -125,7 +128,9 @@ struct PhoneRoot: View {
     }
 
     private func takePendingSearch() {
-        if app.pendingSearch != nil { (composing, model.panel, model.assistant.isOpen, showsList) = (nil, nil, false, true) }
+        guard app.pendingSearch != nil else { return }
+        guard composing == nil else { return app.show(Toast(text: "Send or close this message first. The search opens then.", isError: true)) }
+        (model.panel, model.assistant.isOpen, model.searchOptionsOpen, model.editingTab, showsList) = (nil, false, false, nil, true)
         model.takePendingSearch()
     }
 
@@ -165,6 +170,9 @@ private struct Mailboxes: View {
         .washed()
         .navigationTitle("Mailboxes")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Settings", systemImage: "gearshape") { showsSettings = true } } }
+        // A search or a conversation from outside is behind it.
+        .onChange(of: model.searchText) { showsSettings = false }
+        .onChange(of: model.opened) { showsSettings = false }
         .sheet(isPresented: $showsSettings) {
             SettingsView().navigationTitle("Settings")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
