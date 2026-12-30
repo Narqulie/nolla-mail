@@ -122,6 +122,23 @@ extension HTML {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// Takes every attribute out but the address of a link. The tags are written anew, so a browser cannot see one longer than `TagWalk` does.
+    static func bare(_ html: String) -> String {
+        var walk = TagWalk(html), out: [UInt8] = []
+        while let piece = walk.next() {
+            switch piece {
+            case .text(let range), .rest(let range): out += walk.bytes[range]
+            case .note: out.append(UInt8(ascii: " "))
+            case .tag(let name, let closing, let range):
+                let tag = String(decoding: walk.bytes[range], as: UTF8.self)
+                let link = name == "a" && !closing ? tag.firstMatch(of: /(?i)[\s\/]href\s*+=\s*+(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/) : nil
+                let address = (link?.1 ?? link?.2 ?? link?.3).map { " href=\"\($0.replacing("\"", with: "&quot;"))\"" } ?? ""
+                out += "<\(closing ? "/" : "")\(name)\(address)>".utf8
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     private static let breaks: Set<String> = ["p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"]
 
     /// Readable text, for the search index and previews.

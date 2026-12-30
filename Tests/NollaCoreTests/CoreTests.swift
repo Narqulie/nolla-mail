@@ -282,7 +282,15 @@ private extension Filter {
         #expect(html == #"<div>Hei <b>Ada</b> &amp; <i>co</i></div><div><a href="https://x.fi/?a=1&amp;b=2">link</a></div>"#)
     }
 
+    @Test(arguments: ["Set background = red in the file", "Run it with src=main.c please", #"My style="casual" is fine"#])
+    @MainActor func textThatLooksLikeHTMLSurvivesADraft(text: String) {
+        #expect(RichText.read(RichText.html(NSAttributedString(string: text, attributes: RichText.base))).string == text)
+    }
+
     @Test @MainActor func readingADraftKeepsRemoteContentOut() {
+        for draft in [#"<p title=">" style="background:url(https://x)">Hi</p>"#, #"<p a" b=">" style="background:url(https://x)">Hi</p>"#, #"<a href="https://y>" style="background:url(https://x)">Hi</a>"#] {
+            #expect(!RichText.withoutRemote(draft, images: []).contains(/<[^>]*https:\/\/x/), "\(draft)")
+        }
         #expect(RichText.html(RichText.read(#"<p style="background:url(https://x/a)">Hi<img src="https://x/b.gif"></p>"#)) == "<div>Hi</div>")
         #expect(!RichText.withoutRemote(#"<image/src="https://x"><p/style="background:url(https://x)">Hi</p>"#, images: []).contains("https"))
         for draft in [#"<li<base>nk rel="stylesheet" href="https://x">"#, #"< style="x"link rel="stylesheet" href="https://x">"#, #"<<img>link rel="stylesheet" href="https://x">"#] {

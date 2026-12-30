@@ -122,10 +122,10 @@ public enum RichText {
 
     /// The system importer would fetch images and styles, so nothing that can point at a server reaches it.
     static func withoutRemote(_ html: String, images ids: [String]) -> String {
-        HTML.filter(html, tags: ["link", "meta", "base", "iframe", "object", "embed", "video", "audio", "source", "input", "svg", "image"], contents: ["script", "style"]) { tag in
+        HTML.bare(HTML.filter(html, tags: ["link", "meta", "base", "iframe", "object", "embed", "video", "audio", "source", "input", "svg", "image"], contents: ["script", "style"]) { tag in
             let id = tag.firstMatch(of: /(?i)\ssrc\s*=\s*["']?cid:([^"'\s>]+)/)?.1
             return id.flatMap { ids.firstIndex(of: String($0)) }.map { "\u{27E6}nolla-image-\($0)\u{27E7}" } ?? ""
-        }.replacing(/(?i)[\s\/](style|background|src|srcset)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/, with: " ")
+        })
     }
 
     public static var base: [NSAttributedString.Key: Any] { [.font: font, .foregroundColor: color] }
