@@ -34,6 +34,8 @@ public actor Engine {
     static let pageSize = 10
     /// One search fits in the minute: 40 units to find a conversation and 60 to read its newest message.
     static let searchLimit = 14
+    /// What fits in the minute beside the first page of changes.
+    static let newestLimit = 8
     static let shortestRest: Double = 60, longestRest: Double = 900
     /// A change that keeps failing is given up after this many tries, about an hour and a half.
     static let maxAttempts = 12
@@ -173,7 +175,7 @@ public actor Engine {
             return 0
         }
         let scan = streams.first { !$0.scanned }
-        if scan != nil { emit(.status(account: account, .syncing)) }
+        if scan != nil || !behind.isEmpty { emit(.status(account: account, .syncing)) }
         if rest > 0 {
             resting = scan != nil || !behind.isEmpty
             return operation.map { min(rest, max(0.1, Double($0.nextAttemptAt - MailDatabase.nowMs) / 1000)) } ?? rest
@@ -259,12 +261,14 @@ public actor Engine {
             }
             putOff[stream.streamId] = nil
             spent.append((now(), (page.changes.count + page.requiredHydration.count) * Self.unitsPerMessage))
-            if page.roundComplete { behind.remove(stream.streamId) } else { behind.insert(stream.streamId) }
+            let fallsBehind = !page.roundComplete && behind.insert(stream.streamId).inserted
             if page.roundComplete {
+                behind.remove(stream.streamId)
                 nextCheck[stream.streamId] = now() + (stream.low ? Self.lowPrioritySeconds : Self.checkSeconds)
             }
-            let recent = new.filter { $0.receivedAt > MailDatabase.nowMs - 5 * 60_000 }
-            if !recent.isEmpty { emit(.newMail(recent)) }
+            announce(new)
+            // Changes come oldest first. After a night there are many, and the newest mail would come last.
+            if fallsBehind, stream.kind == "account" { _ = try? await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit) }
         case "reset_required": try await restart(stream)
         case "blocked_auth": throw MailError.reconnectAccount
         case "paused" where result.reason == "throttled":
@@ -277,6 +281,11 @@ public actor Engine {
             let wait = max(5, (result.retryAfterMs ?? 0) / 1000)
             nextCheck[stream.streamId] = now() + min(max(Self.longestRest, wait), wait * pow(2, Double(min(times, 8))))
         }
+    }
+
+    private func announce(_ new: [Message]) {
+        let recent = new.filter { $0.receivedAt > MailDatabase.nowMs - 5 * 60_000 }
+        if !recent.isEmpty { emit(.newMail(recent)) }
     }
 
     /// The server no longer knows our position: list the mailbox again.
@@ -430,7 +439,7 @@ public actor Engine {
     }
 
     /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this device. `full` means it gave as many as were asked for, so there can be more.
-    func search(_ query: SearchQuery, gmail: Bool) async throws -> (ids: [String], full: Bool) {
+    func search(_ query: SearchQuery, gmail: Bool, limit: Int = searchLimit) async throws -> (ids: [String], full: Bool) {
         // What is on this device is found without the server.
         func checkRested() throws { if restUntil > now() { throw MailError.paused(seconds: restUntil.timeIntervalSince(now())) } }
         try checkRested()
@@ -442,16 +451,16 @@ public actor Engine {
                 struct Message: Decodable { var id: String }
                 var threads: [Thread]
             }
-            spent.append((now(), 10 + Self.searchLimit * 40))
+            spent.append((now(), 10 + limit * 40))
             let found: Found
-            do { found = try await server.get("/api/threads", account: account, query: ["q": query.text, "limit": "\(Self.searchLimit)", "view": "list"]) } catch MailError.paused(let seconds) {
+            do { found = try await server.get("/api/threads", account: account, query: ["q": query.text, "limit": "\(limit)", "view": "list"]) } catch MailError.paused(let seconds) {
                 rest(seconds)
                 throw MailError.paused(seconds: seconds)
             }
             ids = found.threads.flatMap { $0.messages.map(\.id) }
             // One message puts a conversation in the list. Opening it brings the others.
             wanted = found.threads.compactMap(\.messages.last?.id)
-            full = found.threads.count >= Self.searchLimit
+            full = found.threads.count >= limit
         } else {
             guard let predicate = query.structured else { return ([], false) }
             do {
@@ -482,14 +491,15 @@ public actor Engine {
 
     private func addUnknown(_ changes: [ProviderChange], bodies: [BodyObservation] = []) async throws {
         let id = account, database = database
-        try await database.pool.write { db in
+        let added = try await database.pool.write { db in
             let new = try changes.filter { change in
                 guard case .message(let message, _, _) = change else { return false }
                 return try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE accountId = ? AND id = ?)",
                                           arguments: [id, message])!
             }
-            try database.apply(new, bodies: bodies, account: id, in: db)
+            return try database.apply(new, bodies: bodies, account: id, in: db)
         }
+        announce(added)
     }
 
     // MARK: Sending changes

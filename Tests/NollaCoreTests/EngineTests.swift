@@ -68,6 +68,9 @@ private final class Events: @unchecked Sendable {
     private var all: [EngineEvent] = []
     func add(_ event: EngineEvent) { lock.withLock { all.append(event) } }
     var failures: [String] { lock.withLock { all.compactMap { if case .operationFailed(_, let text) = $0 { text } else { nil } } } }
+    var new: [String] { lock.withLock { all.flatMap { event -> [String] in if case .newMail(let mail) = event { mail.map(\.id) } else { [] } } } }
+    /// By the last status.
+    var isSyncing: Bool { lock.withLock { all.compactMap { event -> AccountStatus? in if case .status(_, let status) = event { status } else { nil } }.last == .syncing } }
     var signedOut: Bool { lock.withLock { all.contains { if case .signedOut = $0 { true } else { false } } } }
     var problems: [String] { lock.withLock { all.compactMap { if case .status(_, .problem(let text)) = $0 { text } else { nil } } } }
 }
@@ -384,6 +387,22 @@ private final class Events: @unchecked Sendable {
         #expect(await engine.unitsSpent <= Engine.unitsPerMinute)
         for _ in 0..<3 { await #expect(throws: MailError.self) { try await engine.search(SearchQuery("x"), gmail: true) } }
         #expect(StubServer.requests(host).count == 3)
+    }
+
+    /// After a night away the changes come oldest first, 20 a minute. The newest mail must not wait for all of them.
+    @Test func newMailComesBeforeOlderChanges() async throws {
+        @Sendable func patch(_ id: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(id == "new" ? MailDatabase.nowMs : 1),"read":false,"roles":["inbox"]}}"# }
+        let older = (0..<Engine.pageSize).map { patch("old\($0)") }.joined(separator: ",")
+        let made = try await requests(minutes: 3, listing: false) { _, path in
+            path.hasSuffix("changes") ? (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(older)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":false"#))
+                : path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"new"}]}]}"#) : (200, #"{"changes":[\#(patch("new"))],"bodies":[],"unresolved":[]}"#)
+        }
+        #expect(made.filter { $0.at < 1 }.map(\.what) == ["scopes", "changes", "threads", "hydration"])
+        #expect(made.filter { $0.what == "threads" }.count == 1)
+        #expect(try await db.message(anyOf: ["new"], account: "a") != nil)
+        #expect(events.new == ["new"])
+        #expect(events.isSyncing)
+        for minute in 0..<3 { #expect(made.filter { Int($0.at / 60) == minute && $0.what == "changes" }.count <= 2) }
     }
 
     @Test func throttledChangesRestLongerEachTime() async throws {
