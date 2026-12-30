@@ -144,6 +144,7 @@ struct MessageView: View {
                         Text(showDetails ? details : recipients)
                             .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(showDetails ? nil : 1)
                     }.buttonStyle(.plain).help(showDetails ? "Hide addresses" : "Show addresses")
+                    if expanded, !message.draft { answerMenu }
                 } else {
                     Text(HTML.plainText(message.preview)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -169,6 +170,16 @@ struct MessageView: View {
                 }
         }
     }
+    /// The toolbar answers the newest message. This one answers the message it stands on.
+    private var answerMenu: some View {
+        Menu("Answer This Message", systemImage: MailAction.reply.icon) {
+            ForEach([MailAction.reply, .replyAll, .forward], id: \.self) { action in
+                Button(action.title, systemImage: action.icon) { model.answer(message, action) }
+            }
+        }
+        .labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.borderless).fixedSize().contentShape(.rect.inset(by: -12)).help("Answer this message")
+    }
+
 
     private var recipients: String {
         let all = (message.recipients + message.cc).map { Address($0).short }

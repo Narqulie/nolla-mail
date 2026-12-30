@@ -508,7 +508,7 @@ final class WindowModel {
             Task { await Printer.print(thread, from: window) }
         case .reply, .replyAll, .forward:
             guard let thread = openThread, let message = thread.messages.last(where: { !$0.draft }) else { return }
-            app.openComposer(ComposeRequest(kind: action == .reply ? .reply : action == .replyAll ? .replyAll : .forward, message: message))
+            answer(message, action)
         case .translate: translate()
         case .assistant: assistant.isOpen.toggle()
         case .compose: app.openComposer(ComposeRequest(accountId: accountId))
@@ -526,6 +526,11 @@ final class WindowModel {
 
     /// What an action would do to the selection.
     func title(of action: MailAction) -> String { title(of: action, for: selection) }
+    /// Reply, Reply All or Forward for one message, wherever it stands in its conversation.
+    func answer(_ message: Message, _ action: MailAction) {
+        app.openComposer(ComposeRequest(kind: action == .reply ? .reply : action == .replyAll ? .replyAll : .forward, message: message))
+    }
+
 
     func title(of action: MailAction, for ids: Set<ThreadID>) -> String {
         if action == .translate, let thread = openThread, translations[thread.id] != nil { return "Show Original" }

@@ -26,10 +26,10 @@ import Testing
         })
     }
 
-    private func add(_ id: String, account: String = "a", thread: String, roles: String = "\"inbox\"", from: String = "") async throws {
+    private func add(_ id: String, account: String = "a", thread: String, roles: String = "\"inbox\"", from: String = "", read: Bool = true) async throws {
         let json = """
             {"kind":"message_patch","key":{"accountId":"\(account)","messageId":"\(id)"},"reference":{"accountId":"\(account)","conversationId":"\(thread)"},
-            "fields":{"from":"\(from)","receivedAtMs":\(MailDatabase.nowMs),"roles":[\(roles)]}}
+            "fields":{"from":"\(from)","read":\(read),"receivedAtMs":\(MailDatabase.nowMs),"roles":[\(roles)]}}
             """
         try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: account, in: $0) }
     }
@@ -239,6 +239,17 @@ import Testing
         window.block(SenderPrompt(message: news, options: Unsubscribe(header: nil)), archive: true)
         #expect(try await changes().map(\.targets) == [["1"]])
         #expect(window.selection.map(\.threadId) == ["t2"])
+    }
+
+    @Test func anyMessageOfAConversationCanBeAnswered() async throws {
+        try await add("1", thread: "t1")
+        try await add("2", thread: "t1")
+        var opened: [ComposeRequest] = []
+        app.showComposer = { opened.append($0) }
+        let window = try await window(select: "t1"), first = try #require(window.openThread?.messages.first)
+        window.answer(first, .replyAll)
+        window.run(.reply)
+        #expect(opened.map(\.kind) == [.replyAll, .reply] && opened.map { $0.message?.id } == ["1", "2"])
     }
 
     @Test func moveToInboxSaysWhenThereIsNothingToMove() async throws {
