@@ -75,7 +75,9 @@ Triggers put every message that is new, changed or gone into the table `spotligh
 
 ## Find in a conversation
 
-Each message is a page of its own, so `MailWebView.findScript` marks and counts its hits and `Finder` puts the pages in order. The marks are CSS highlights, which leave the page as it is. Text in a drawing (SVG) is counted, but WebKit does not mark it.
+Every open message is a web process of its own, and an iPhone has no room for many. So `PageReader` reads the messages one after the other in one hidden page, `Finder` counts the hits in what it read, and only the message with the current hit opens. `MailWebView.findScript` does both the reading and the marking, so that the two agree. The marks are CSS highlights, which leave the page as it is. Text in a drawing (SVG) is counted, but WebKit does not mark it.
+
+On the Mac single letters are commands. `Finder.held` keeps what is typed before the field has the cursor.
 
 ## Mail HTML
 
