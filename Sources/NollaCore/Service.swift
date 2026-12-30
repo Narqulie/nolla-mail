@@ -164,7 +164,7 @@ public final class MailService: Sendable {
         try await engines.all[id.accountId]?.completeThread(id.threadId, unasked: unasked)
     }
 
-    /// Ids the server found, per account, whether every account could be asked, and whether one of them can have more.
+    /// Ids the server found, per account, whether every account that is connected could be asked, and whether one of them can have more.
     public func search(_ queries: [String: SearchQuery], accounts: [Account]) async -> (found: [String: [String]], complete: Bool, full: Bool) {
         let all = await engines.all
         return await withTaskGroup(of: (String, ids: [String], full: Bool)?.self) { group in
@@ -174,7 +174,7 @@ public final class MailService: Sendable {
             }
             var found: [String: [String]] = [:], full = false
             for await case let (id, ids, more)? in group { (found[id], full) = (ids, full || more) }
-            return (found, found.count == queries.count, full)
+            return (found, accounts.allSatisfy { $0.disconnected || found[$0.id] != nil }, full)
         }
     }
 

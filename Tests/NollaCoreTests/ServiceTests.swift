@@ -72,6 +72,14 @@ import Testing
         #expect(result.complete && result.full == (found == 14))
     }
 
+    /// The list says above that this mailbox is away. That is no reason to call every search incomplete.
+    @Test func aDisconnectedMailboxDoesNotMakeASearchFallShort() async throws {
+        let accounts = ["a", "b"].map { Account(id: $0, email: $0, provider: "google", disconnected: $0 == "b") }
+        try await db.setAccounts(accounts)
+        let service = try await service { _, _ in StubServer.account == "b" ? (401, Self.reconnect) : (200, #"{"threads":[]}"#) }
+        #expect(await service.search(["a": SearchQuery("x"), "b": SearchQuery("x")], accounts: accounts).complete)
+    }
+
     @Test(arguments: [200, 429]) func aSearchSaysWhetherTheServerTookPart(status: Int) async throws {
         let accounts = [Account(id: "a", email: "a", provider: "google", disconnected: false)]
         let result = try await service { _, _ in (status, status == 200 ? #"{"threads":[]}"# : "{}") }.search(["a": SearchQuery("x")], accounts: accounts)
