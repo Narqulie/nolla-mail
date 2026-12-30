@@ -395,7 +395,8 @@ private final class Events: @unchecked Sendable {
         let older = (0..<Engine.pageSize).map { patch("old\($0)") }.joined(separator: ",")
         let made = try await requests(minutes: 3, listing: false) { _, path in
             path.hasSuffix("changes") ? (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(older)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":false"#))
-                : path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"new"}]}]}"#) : (200, #"{"changes":[\#(patch("new"))],"bodies":[],"unresolved":[]}"#)
+                : path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"new","labelIds":["INBOX"]},{"id":"reply","labelIds":["DRAFT"]}]}]}"#)
+                : (200, #"{"changes":[\#(StubServer.body["keys"].array.compactMap { $0["messageId"].string }.map(patch).joined(separator: ","))],"bodies":[],"unresolved":[]}"#)
         }
         #expect(made.filter { $0.at < 1 }.map(\.what) == ["scopes", "changes", "threads", "hydration"])
         #expect(made.filter { $0.what == "threads" }.count == 1)

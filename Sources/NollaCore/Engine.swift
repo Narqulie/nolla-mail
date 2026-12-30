@@ -448,7 +448,7 @@ public actor Engine {
             // The mail API cannot search by person, date, size or label, so this asks for conversations instead.
             struct Found: Decodable {
                 struct Thread: Decodable { var messages: [Message] }
-                struct Message: Decodable { var id: String }
+                struct Message: Decodable { var id: String; var labelIds: [String]? }
                 var threads: [Thread]
             }
             spent.append((now(), 10 + limit * 40))
@@ -459,7 +459,8 @@ public actor Engine {
             }
             ids = found.threads.flatMap { $0.messages.map(\.id) }
             // One message puts a conversation in the list. Opening it brings the others.
-            wanted = found.threads.compactMap(\.messages.last?.id)
+            // The last can be a draft of the answer, which says nothing of the mail in the inbox.
+            wanted = found.threads.compactMap { thread in (thread.messages.last { $0.labelIds?.contains("INBOX") == true } ?? thread.messages.last)?.id }
             full = found.threads.count >= limit
         } else {
             guard let predicate = query.structured else { return ([], false) }
