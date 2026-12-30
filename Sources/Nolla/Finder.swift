@@ -78,7 +78,12 @@ struct FindBar: View {
         // Glass would let the text of the mail through.
         .background(.thickMaterial, in: .capsule)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .onChange(of: finder.asked, initial: true) { focused = true }
+        // On the Mac a field cannot take the cursor in the pass that shows it, and keys would go on to act on mail.
+        .task(id: finder.asked) {
+            focused = false
+            await Task.yield()
+            focused = true
+        }
     }
 }
 
