@@ -256,6 +256,12 @@ private extension Filter {
         #expect(page.contains(#"<a href="https://x.fi/a?b=1&amp;c=2">"#))
     }
 
+    /// Plain mail often puts an address in angle brackets or quotation marks, which are not part of it.
+    @Test func linksInPlainTextEndWhereTheyShould() {
+        let page = HTML.document(html: nil, text: #"See <https://x.fi/a> and "https://x.fi/b"."#, remoteContent: false, showQuote: true)
+        #expect(page.contains(##"&lt;<a href="https://x.fi/a">https://x.fi/a</a>&gt; and &quot;<a href="https://x.fi/b">https://x.fi/b</a>&quot;."##))
+    }
+
     @Test func addresses() {
         #expect(Address.list(#""Lovelace, Ada" <ada@example.com>, b@x.fi"#).count == 2)
         #expect(Address(#""Lovelace, Ada" <ada@example.com>"#).name == "Lovelace, Ada")

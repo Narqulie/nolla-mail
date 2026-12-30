@@ -58,7 +58,7 @@ public enum HTML {
 
     /// A body as one part of a printed page. Its own styles stay.
     public static func printable(_ body: Body) -> String {
-        guard let html = body.html, !html.isEmpty else { return "<div class=\"nolla-text\">\(linkify(escape(body.text ?? "")))</div>" }
+        guard let html = body.html, !html.isEmpty else { return "<div class=\"nolla-text\">\(linked(body.text ?? ""))</div>" }
         return filter(html, tags: ["html", "head", "body"])
     }
 
@@ -83,7 +83,7 @@ public enum HTML {
             // Mail that sets no colours of its own can follow the system appearance.
             plain = !forPrint && !html.contains(/(?i)(bgcolor|background|[^-]color\s*:|<font)/)
         } else {
-            body = "<div class=\"nolla-text\">\(linkify(escape(text ?? "")))</div>"
+            body = "<div class=\"nolla-text\">\(linked(text ?? ""))</div>"
             plain = true
         }
         return """
@@ -103,10 +103,15 @@ public enum HTML {
             """
     }
 
-    static func linkify(_ escaped: String) -> String {
-        escaped.replacing(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/) { match in
-            "<a href=\"\(match.output)\">\(match.output)</a>"
+    /// Plain text as HTML, with its web addresses as links. They are looked for before anything is escaped, or the "&gt;" after one would count as part of it.
+    private static func linked(_ text: String) -> String {
+        var result = "", rest = text.startIndex
+        for match in text.matches(of: /https?:\/\/[^\s<>"]+[^\s<>"'.,;:!?)\]]/) {
+            let link = escape(String(match.output))
+            result += escape(String(text[rest..<match.range.lowerBound])) + "<a href=\"\(link)\">\(link)</a>"
+            rest = match.range.upperBound
         }
+        return result + escape(String(text[rest...]))
     }
 
     /// The quote below a reply, in the form Gmail and Inbox Zero write it.
