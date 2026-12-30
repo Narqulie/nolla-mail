@@ -212,15 +212,15 @@ extension MailDatabase {
 
     func nextOperation(account: String) async throws -> Operation? {
         try await pool.read { db in
-            // Changes go out in order. One that waits for its next try holds back only later changes to the same messages,
-            // and a send the server holds blocks nothing.
+            // Changes go out in order. One that waits, for its next try or for another change, holds back only later changes to the
+            // same messages, and a send the server holds blocks nothing.
             let now = Self.nowMs
             var blocked: Set<String> = [], next: Operation?
-            for operation in try Operation.fetchAll(db, sql: "SELECT * FROM operation WHERE accountId = ? ORDER BY seq", arguments: [account])
-            where blocked.isDisjoint(with: operation.targets) {
-                if operation.nextAttemptAt <= now { return operation }
+            for operation in try Operation.fetchAll(db, sql: "SELECT * FROM operation WHERE accountId = ? ORDER BY seq", arguments: [account]) {
+                let isHeldBack = !blocked.isDisjoint(with: operation.targets)
+                if !isHeldBack, operation.nextAttemptAt <= now { return operation }
                 if !operation.accepted { blocked.formUnion(operation.targets) }
-                if operation.nextAttemptAt < next?.nextAttemptAt ?? .max { next = operation }
+                if !isHeldBack, operation.nextAttemptAt < next?.nextAttemptAt ?? .max { next = operation }
             }
             return next
         }

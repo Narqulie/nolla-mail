@@ -129,6 +129,15 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.nextOperation(account: "a")?.change == .read(true))
     }
 
+    /// Read and then unread has to end as unread, also when the first of the two waits for something else.
+    @Test func aChangeThatWaitsHoldsBackLaterOnesToo() async throws {
+        try await db.enqueue(.archive, messages: ["m1"], account: "a")
+        try await db.enqueue(.read(true), messages: ["m1", "m2"], account: "a")
+        try await db.enqueue(.read(false), messages: ["m2"], account: "a")
+        try await db.postpone(try #require(try await db.nextOperation(account: "a")), seconds: 60, failed: true)
+        #expect(try await db.nextOperation(account: "a")?.change == .archive)
+    }
+
     @Test func aChangeThatKeepsFailingIsGivenUp() async throws {
         try await db.enqueue(.archive, messages: ["m1"], account: "a")
         let engine = engine { _, _ in (500, "{}") }
