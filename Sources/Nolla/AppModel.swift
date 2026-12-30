@@ -19,7 +19,7 @@ final class AppModel {
     static let shared = AppModel()
 
     private(set) var service: MailService?
-    private(set) var accounts: [MailDatabase.AccountState] = []
+    private(set) var accounts: [MailDatabase.AccountState] = [] { didSet { openWaiting() } }
     private(set) var status: [String: AccountStatus] = [:]
     /// Why the last try to reach the server at the start failed.
     private(set) var startProblem: String?
@@ -35,11 +35,26 @@ final class AppModel {
     /// The mail of the last session is being deleted. A new session would write to the same file, so it has to wait.
     private(set) var erasing = false
     /// Shows a message to write: a window on the Mac, a sheet on the iPhone. The app sets it as it starts.
-    @ObservationIgnored var showComposer: (ComposeRequest) -> Void = { _ in }
+    @ObservationIgnored var showComposer: ((ComposeRequest) -> Void)? { didSet { openWaiting() } }
+    /// Mail links from other apps, until there is a window and an account to write from.
+    @ObservationIgnored private var waitingLinks: [URL] = []
+
+    func open(mailLink url: URL) {
+        guard url.scheme?.lowercased() == "mailto" else { return }
+        waitingLinks.append(url)
+        openWaiting()
+    }
+
+    private func openWaiting() {
+        guard !waitingLinks.isEmpty, showComposer != nil, let account = accounts.first?.id else { return }
+        let links = waitingLinks
+        waitingLinks = []
+        for link in links { openComposer(ComposeRequest(accountId: account, mailto: link)) }
+    }
 
     /// Opens a message to write. A draft that is open already comes to the front.
     func openComposer(_ request: ComposeRequest) {
-        if let open = composing.first(where: { $0.isEditing(request) }) { open.bringForward() } else { showComposer(request) }
+        if let open = composing.first(where: { $0.isEditing(request) }) { open.bringForward() } else { showComposer?(request) }
     }
 
     @ObservationIgnored private var undoStack: [(title: String, run: () async -> Void)] = []

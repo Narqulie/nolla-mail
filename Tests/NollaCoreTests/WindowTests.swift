@@ -252,6 +252,16 @@ import Testing
         #expect(opened.map(\.kind) == [.replyAll, .reply] && opened.map { $0.message?.id } == ["1", "2"])
     }
 
+    /// A mail link can start Nolla, and then comes before the window.
+    @Test func aMailLinkWaitsForTheWindow() {
+        app.open(mailLink: URL(string: "mailto:ada?subject=Hi")!)
+        app.open(mailLink: URL(string: "https://x.fi")!)
+        var opened: [ComposeRequest] = []
+        app.showComposer = { opened.append($0) }
+        app.showComposer = { opened.append($0) }
+        #expect(opened.map(\.subject) == ["Hi"] && opened.first?.accountId == "a" && opened.first?.to == "ada")
+    }
+
     @Test func moveToInboxSaysWhenThereIsNothingToMove() async throws {
         try await add("1", thread: "t1")
         let window = try await window(select: "t1")

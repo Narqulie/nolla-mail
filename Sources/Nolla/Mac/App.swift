@@ -17,6 +17,8 @@ struct NollaApp: App {
             .modifier(Themed())
             .environment(model)
             .onAppear { model.showComposer = { openWindow(value: $0) } }
+            // A mail link goes to the window that is there. Without this, SwiftUI opens another one for it.
+            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .defaultSize(width: 1240, height: 800)
         .windowResizability(.contentMinSize)
@@ -26,6 +28,7 @@ struct NollaApp: App {
             if let request { ComposeWindow(request: request).modifier(Themed()).environment(model).onAppear { model.showComposer = { openWindow(value: $0) } } }
         }
         .defaultSize(width: 680, height: 620)
+        .handlesExternalEvents(matching: [])
         .restorationBehavior(.disabled)
 
         Window("Keyboard Shortcuts", id: "shortcuts") { ShortcutsView() }
@@ -58,6 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task { await AppModel.shared.service?.checkForMail() }
         AppModel.shared.refreshSettings()
     }
+
+    /// A mail link in another app, when Nolla is the default mail app.
+    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(AppModel.shared.open(mailLink:)) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         for message in AppModel.shared.composing { message.keep() }

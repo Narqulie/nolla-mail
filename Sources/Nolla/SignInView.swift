@@ -82,6 +82,9 @@ struct SettingsView: View {
             }
             AppearanceSettings()
             Section("Notifications") { Toggle("Notify about new mail", isOn: $notifications) }
+            #if os(macOS)
+            DefaultMailApp()
+            #endif
             if app.signedIn, let server = app.serverURL {
                 Section("Server") {
                     LabeledContent("Address", value: server.host() ?? server.absoluteString)
