@@ -470,6 +470,7 @@ final class WindowModel {
             app.perform([Step(change, targets)] + (next.map { [$0] } ?? []), toast: title + count, name: change.name)
         }
         switch action {
+        case .archive where threads.isEmpty, .moveToInbox where threads.isEmpty: break
         case .archive:
             let inbox = messages.filter(\.inbox)
             if inbox.isEmpty { app.show(Toast(text: "Already archived.")) } else { leave(.archive, inbox, "Archived") }
@@ -479,7 +480,8 @@ final class WindowModel {
                 // The server takes the whole conversation out of spam and into the inbox, the user's own replies too.
                 leave(.spam(false), spam, "Not spam", then: Step(.archive, spam.filter(\.sent)))
             } else {
-                leave(.unarchive, messages.filter { !$0.inbox && !$0.sent && !$0.draft }, "Moved to inbox")
+                let mail = messages.filter { !$0.inbox && !$0.sent && !$0.draft }
+                if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox") }
             }
         case .trash:
             let mail = messages.filter { !$0.trash && !$0.draft }

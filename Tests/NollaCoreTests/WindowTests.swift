@@ -241,6 +241,13 @@ import Testing
         #expect(window.selection.map(\.threadId) == ["t2"])
     }
 
+    @Test func moveToInboxSaysWhenThereIsNothingToMove() async throws {
+        try await add("1", thread: "t1")
+        let window = try await window(select: "t1")
+        window.run(.moveToInbox)
+        #expect(app.toast?.text == "Already in the inbox." && window.selection.count == 1)
+    }
+
     @Test func mailThatCannotBeSnoozedStaysOpen() async throws {
         try await add("1", thread: "t1", roles: "\"trash\"")
         let window = try await window(.mailbox(.trash), select: "t1")
