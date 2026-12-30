@@ -98,6 +98,8 @@ public enum HTML {
             .nolla-text { white-space: pre-wrap; }
             html { -webkit-text-size-adjust: 100%; }
             img { max-width: 100%; height: auto; }
+            ::highlight(nolla-find) { background: #ffe680; color: #000; }
+            ::highlight(nolla-current) { background: #ff9500; color: #000; }
             \(showQuote ? "" : ".gmail_quote, blockquote[type=cite] { display: none !important; }")
             </style></head><body>\(body)</body></html>
             """

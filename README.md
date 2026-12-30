@@ -91,6 +91,7 @@ Single keys work whenever you are not typing. The Command shortcuts are the ones
 | New message | C | ⌘N |
 | Attach files, insert image, send | | ⇧⌘A, ⇧⌘I, ⌘↩ |
 | Search, search options | / | ⌘F, ⌥⌘F |
+| Find in a conversation, next, previous | | ⌘G, ⌘G, ⇧⌘G |
 | Command palette | | ⌘K |
 | Undo | Z | ⌘Z |
 | Check for new mail | | ⇧⌘N |

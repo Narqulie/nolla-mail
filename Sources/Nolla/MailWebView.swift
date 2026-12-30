@@ -9,6 +9,9 @@ struct MailWebView {
     @Binding var height: CGFloat
     /// Finds an image inside the message by its content id.
     let inline: (String) async -> (Data, String)?
+    /// What to mark in the page, and who hears how many hits there are and how far down the current one is.
+    var search = Search()
+    var found: (_ count: Int, _ place: Double?, Search) -> Void = { _, _, _ in }
     /// Told the address of the link under the pointer, and an empty text when there is none.
     var hover: (String) -> Void = { _ in }
     /// Follows a link, given with its text, or nil when the page would not say what was clicked.
@@ -47,6 +50,7 @@ struct MailWebView {
         \(fit)
         webkit.messageHandlers.page.postMessage(Math.ceil(root.getBoundingClientRect().height));
         }).observe(root);
+        \(findScript)
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
 
     private func makeView(_ coordinator: Coordinator) -> WKWebView {
@@ -78,8 +82,9 @@ struct MailWebView {
 
     private func update(_ view: WKWebView, _ coordinator: Coordinator) {
         coordinator.parent = self
-        guard coordinator.shown != html else { return }
+        guard coordinator.shown != html else { return coordinator.find(in: view) }
         coordinator.shown = html
+        coordinator.searched = Search()
         coordinator.loading = true
         view.loadHTMLString(html, baseURL: nil)
     }
@@ -99,6 +104,21 @@ struct MailWebView {
             pageHeight = height
             resize()
         }
+
+        /// What the page was last asked to mark.
+        var searched = Search()
+        func find(in view: WKWebView) {
+            let search = parent.search
+            guard !loading, !view.isLoading, search != searched else { return }
+            searched = search
+            Task {
+                let answer = try? await view.callAsyncJavaScript("return find(text, current)", arguments: ["text": search.text, "current": search.current ?? -1], contentWorld: .defaultClient) as? [Any]
+                guard searched == search, let answer, let count = answer.first as? Int else { return }
+                parent.found(count, answer.last as? Double, search)
+            }
+        }
+        /// A page that has just come, or come again with its images or its quote, has nothing marked yet.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { find(in: webView) }
 
         private var pageHeight = 0.0
         private func resize() {

@@ -107,6 +107,11 @@ struct MailCommands: Commands {
                 .keyboardShortcut("f").disabled(window == nil)
             Button("Search Options…", systemImage: "slider.horizontal.3") { window?.searchOptionsOpen = true }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(window == nil)
+            Button(window?.finder.isOpen == true ? "Find Next" : MailAction.find.title, systemImage: MailAction.find.icon) {
+                if let window, window.finder.isOpen, window.finder.total > 0 { window.finder.go(by: 1) } else { window?.run(.find) }
+            }.keyboardShortcut("g").disabled(window?.openThread == nil)
+            Button("Find Previous", systemImage: "chevron.up") { window?.finder.go(by: -1) }
+                .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(window?.finder.isOpen != true)
         }
         SidebarCommands()
         CommandGroup(replacing: .printItem) {

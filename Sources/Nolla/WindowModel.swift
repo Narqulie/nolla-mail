@@ -101,6 +101,7 @@ final class WindowModel {
     private var hidden: [Mailbox: Lookup] = [:]
     private var hiddenBox: Mailbox? { if case .mailbox(let box) = place, [.spam, .trash].contains(box) { box } else { nil } }
     private(set) var unread: [String: Int] = [:]
+    let finder = Finder()
     /// The address of the link under the pointer.
     var hoveredLink = ""
     var selection: Set<ThreadID> = [] { didSet { if selection != oldValue { selectionChanged() } } }
@@ -512,6 +513,7 @@ final class WindowModel {
             guard let thread = openThread, let message = thread.messages.last(where: { !$0.draft }) else { return }
             answer(message, action)
         case .translate: translate()
+        case .find: if openThread != nil { finder.open() }
         case .assistant: assistant.isOpen.toggle()
         case .compose: app.openComposer(ComposeRequest(accountId: accountId))
         case .search: searchFocused = true
@@ -746,7 +748,7 @@ struct SenderPrompt: Identifiable {
 /// Everything the keyboard, the menu and the toolbar can do to mail. One list, so they never disagree.
 enum MailAction: CaseIterable {
     case reply, replyAll, forward, archive, moveToInbox, trash, spam, toggleRead, toggleStar, snooze, label, move
-    case unsubscribe, autoArchive, translate, print, assistant, compose, search, undo
+    case unsubscribe, autoArchive, translate, find, print, assistant, compose, search, undo
 
     var title: String {
         switch self {
@@ -765,6 +767,7 @@ enum MailAction: CaseIterable {
         case .unsubscribe: "Unsubscribe or Block…"
         case .autoArchive: "Auto-Archive Sender On or Off"
         case .translate: "Translate"
+        case .find: "Find in Conversation"
         case .print: "Print…"
         case .assistant: "Assistant"
         case .compose: "New Message"
@@ -791,7 +794,7 @@ enum MailAction: CaseIterable {
         case .unsubscribe: ["U"]
         case .autoArchive: ["E"]
         case .translate: ["T"]
-        case .print, .assistant: []
+        case .find, .print, .assistant: []
         case .compose: ["c"]
         case .search: ["/"]
         case .undo: ["z"]
@@ -799,7 +802,7 @@ enum MailAction: CaseIterable {
     }
 
     var hint: String {
-        guard let key = keys.first else { return self == .assistant ? "⌘J" : "⌘P" }
+        guard let key = keys.first else { return self == .assistant ? "⌘J" : self == .find ? "⌘G" : "⌘P" }
         return key.first?.isUppercase == true ? "⇧\(key)" : key.uppercased()
     }
 
@@ -820,6 +823,7 @@ enum MailAction: CaseIterable {
         case .unsubscribe: "bell.slash"
         case .autoArchive: "archivebox.circle"
         case .translate: "translate"
+        case .find: "text.magnifyingglass"
         case .print: "printer"
         case .assistant: "sparkles"
         case .compose: "square.and.pencil"

@@ -293,7 +293,7 @@ private struct PhoneThread: View {
                 Menu("More", systemImage: "ellipsis") {
                     Section { UndoButton() }
                     ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, model.leaveOrReturn == .archive ? .moveToInbox : .archive, .spam],
-                             [.unsubscribe, .autoArchive], [.translate, .print]], id: \.self) { group in
+                             [.unsubscribe, .autoArchive], [.find, .translate, .print]], id: \.self) { group in
                         Section { ForEach(group, id: \.self) { button($0) } }
                     }
                 }

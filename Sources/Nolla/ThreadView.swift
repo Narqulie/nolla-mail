@@ -12,7 +12,7 @@ struct ThreadView: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        let translation = model.translations[thread.id]
+        let translation = model.translations[thread.id], finder = model.finder
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -34,7 +34,8 @@ struct ThreadView: View {
                     ForEach(thread.messages) { message in
                         MessageView(message: message, expanded: expanded.contains(message.id), isFirst: message.id == thread.messages.first?.id,
                                     model: model, rules: rules[message.id] ?? [], translation: translation?.texts[message.id],
-                                    toggle: { expanded.formSymmetricDifference([message.id]) }, discard: { model.discarding = [message] })
+                                    toggle: { expanded.formSymmetricDifference([message.id]) }, discard: { model.discarding = [message] },
+                                    show: { proxy.scrollTo(MessageView.page(of: message.id), anchor: UnitPoint(x: 0.5, y: $0)) })
                         .id(message.id)
                     }
                 }
@@ -51,7 +52,17 @@ struct ThreadView: View {
                         .background(.regularMaterial, in: .capsule).padding(10).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .onDisappear { model.hoveredLink = "" }
+            .onDisappear {
+                model.hoveredLink = ""
+                finder.close()
+            }
+            .onChange(of: finder.isOpen) { if finder.isOpen { expanded = Set(thread.messages.map(\.id)) } }
+            .onChange(of: thread.messages.map(\.id), initial: true) { finder.messages = thread.messages.map(\.id) }
+            #if os(macOS)
+            .safeAreaBar(edge: .top) { if finder.isOpen { FindBar(finder: finder).frame(maxWidth: 520) } }
+            #else
+            .safeAreaBar(edge: .bottom) { if finder.isOpen { FindBar(finder: finder) } }
+            #endif
             .onAppear {
                 // The unread messages open, or the last one when all are read.
                 let unread = thread.messages.filter { !$0.read }
@@ -82,6 +93,9 @@ struct MessageView: View {
     let translation: String?
     let toggle: () -> Void
     let discard: () -> Void
+    /// Brings a place in the page into view, from 0 at its top to 1.
+    let show: (Double) -> Void
+    static func page(of id: String) -> String { "page-\(id)" }
 
     @Environment(AppModel.self) private var app
     @State private var content: NollaCore.Body?
@@ -222,8 +236,12 @@ struct MessageView: View {
                 }
                 .font(.callout).controlSize(.small)
             }
-            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, hover: { model.hoveredLink = $0 }, open: follow)
-            .frame(height: height)
+            let finder = model.finder, hit = finder.current?.message == message.id ? finder.current?.index : nil
+            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, search: .init(text: finder.text, current: hit), found: { count, place, search in
+                finder.found(count, in: message.id, for: search.text)
+                if let place { show(place) }
+            }, hover: { model.hoveredLink = $0 }, open: follow)
+            .frame(height: height).id(Self.page(of: message.id))
             .clipShape(.rect(cornerRadius: 10))
             .modifier(LinkQuestion(doubt: $doubt))
             if translation == nil, !isFirst, page.hasQuote {
