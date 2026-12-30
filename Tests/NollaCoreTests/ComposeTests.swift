@@ -2086,6 +2086,26 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["p.png"])
     }
 
+    /// What another app shares is read at once, and its folder goes. A file that is too large is named, not attached.
+    @Test func sharedFilesAreInTheMessage() async throws {
+        let server = DraftServer(), app = try await app(server.answer)
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString), file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var mail = SharedMail(subject: "A page", text: "https://x.fi")
+        try Data("x".utf8).write(to: file)
+        try mail.add(file, name: "a.txt", in: folder)
+        try Data(count: MailService.fileLimit + 1).write(to: file)
+        try mail.add(file, name: "film.mov", in: folder)
+        try mail.save(in: folder)
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(accountId: "a", shared: mail, in: folder))
+        #expect(SharedMail.next(in: folder) == nil)
+        #expect(app.toast?.text.contains("film.mov does not fit") == true)
+        #expect(model.subject == "A page" && model.text.string == "https://x.fi")
+        try await arrived(model)
+        #expect(server.files == ["a.txt"])
+    }
+
     /// The same chat can be open in two windows, and its card shows again after a restart.
     @Test(arguments: [true, false]) func aCardThatIsSettledSendsNothingElsewhere(inEditor: Bool) async throws {
         let call = ToolCall(id: UUID().uuidString, name: "sendEmail", output: .object([

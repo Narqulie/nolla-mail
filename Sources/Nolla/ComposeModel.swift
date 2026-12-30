@@ -15,11 +15,17 @@ struct ComposeRequest: Codable, Hashable, Identifiable {
     var bcc = ""
     var text = ""
     var sendAt: Date?
+    /// Copies of files from another app, and the folder they came in, which goes once they are read.
+    var files: [URL]?, folder: URL?
     /// A message this Mac kept because the server does not have it.
     var kept: KeptMessage?
 
     init(kept: KeptMessage) { (self.kept, accountId) = (kept, kept.accountId) }
     init(accountId: String?, to: String = "") { (self.accountId, self.to) = (accountId, to) }
+    init(accountId: String, shared mail: SharedMail, in folder: URL) {
+        self.accountId = accountId
+        (subject, text, files, self.folder) = (mail.subject, mail.text, mail.urls(in: folder), mail.place(in: folder))
+    }
     /// Everything a mailto link asks for. The user sees all of it before anything is sent.
     init(accountId: String?, mailto url: URL) {
         self.accountId = accountId
@@ -226,6 +232,10 @@ final class ComposeModel {
         ready = true
         edited(request.kept != nil)
         settle()
+        if request.kept == nil, let folder = request.folder {
+            attach(copies: request.files ?? [])
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     private func open(_ message: KeptMessage) async throws {
@@ -596,6 +606,28 @@ final class ComposeModel {
                 return try Data(contentsOf: url)
             }
             attach(name: url.lastPathComponent, type: type, size: size) { try await reading.value }
+        }
+    }
+
+    /// Reads the files before it returns, so that the copies can go.
+    private func attach(copies: [URL]) {
+        for url in copies {
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  // One that is too large is only named to the user.
+                  var data = size > MailService.fileLimit ? Data() : try? Data(contentsOf: url) else {
+                app.show(Toast(text: "\(url.lastPathComponent) could not be read.", isError: true))
+                continue
+            }
+            var name = url.lastPathComponent, type = UTType(filenameExtension: url.pathExtension)
+            guard !data.isEmpty, type?.conforms(to: .image) == true else {
+                attach(name: name, type: type?.preferredMIMEType ?? "application/octet-stream", size: size) { [data] in data }
+                continue
+            }
+            // Not every mail app shows a photo as the iPhone keeps it.
+            if type?.conforms(to: .heic) == true || type?.conforms(to: .heif) == true, let jpeg = Photo.jpeg(data) {
+                (data, type, name) = (jpeg, .jpeg, url.deletingPathExtension().lastPathComponent + ".jpg")
+            }
+            attachPhoto(data, name: name, type: type?.preferredMIMEType ?? "application/octet-stream")
         }
     }
 

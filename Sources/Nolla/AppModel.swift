@@ -196,6 +196,7 @@ final class AppModel {
             // An open message could otherwise store its text again behind the erasing.
             composing.forEach { $0.stopKeeping() }
             Preview.removeOldFiles()
+            if let shared = SharedMail.folder { try? FileManager.default.removeItem(at: shared) }
             if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
             do { try await service.database.eraseAll() } catch { show(error) }
             // The session ends after that. If Nolla is killed before, the next start opens the mailbox, and the user can see

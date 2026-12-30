@@ -4,6 +4,14 @@ options:
   minimumXcodeGenVersion: 2.43.0
 packages:
   NollaCore: { path: . }
+settings:
+  base:
+    MARKETING_VERSION: 0.4.0
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: 6.0
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    TARGETED_DEVICE_FAMILY: 1
+    DEVELOPMENT_TEAM: ""
 targets:
   Nolla:
     type: application
@@ -17,6 +25,7 @@ targets:
       - path: Resources/Phone.xcassets
     dependencies:
       - package: NollaCore
+      - target: Share
     info:
       path: build/Phone-Info.plist
       properties:
@@ -27,6 +36,8 @@ targets:
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIBackgroundModes: [remote-notification]
+        # The share extension opens the app with it.
+        CFBundleURLTypes: [{ CFBundleURLName: com.narqulie.nolla.share, CFBundleURLSchemes: [nolla-share] }]
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: GNU AGPL v3. Not affiliated with Inbox Zero Inc.
         NSLocalNetworkUsageDescription: Nolla connects to your Inbox Zero server when it is on this network, and to printers.
@@ -34,16 +45,35 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.narqulie.nolla
-        MARKETING_VERSION: 0.3.0
-        CURRENT_PROJECT_VERSION: 1
-        SWIFT_VERSION: 6.0
-        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
-        TARGETED_DEVICE_FAMILY: 1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        DEVELOPMENT_TEAM: ""
-        # Push needs an App ID with that capability. Build with PUSH_ENTITLEMENTS=Resources/Phone.entitlements once it has it.
-        PUSH_ENTITLEMENTS: ""
-        CODE_SIGN_ENTITLEMENTS: "$(PUSH_ENTITLEMENTS)"
+        # Push needs an App ID with that capability. Build with PHONE_ENTITLEMENTS=Resources/Phone.entitlements once it has it.
+        PHONE_ENTITLEMENTS: Resources/Share.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(PHONE_ENTITLEMENTS)"
+  Share:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [Sources/Share, Sources/Nolla/SharedMail.swift]
+    info:
+      path: build/Share-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Nolla
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareController"
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.narqulie.nolla.share
+        CODE_SIGN_ENTITLEMENTS: Resources/Share.entitlements
 schemes:
   Nolla:
     build: { targets: { Nolla: all } }

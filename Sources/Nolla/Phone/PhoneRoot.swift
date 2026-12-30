@@ -12,6 +12,11 @@ struct PhoneRoot: View {
     @State private var composing: ComposeRequest?
     /// A message to open once the sheet in front of it is gone.
     @State private var next: ComposeRequest?
+    /// What another app shared, while the user says which mailbox it goes from.
+    @State private var shared: SharedMail?
+    /// The one a message was opened for. It is there until the message has read it.
+    @State private var taken: UUID?
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack(path: path) {
@@ -34,7 +39,12 @@ struct PhoneRoot: View {
         .sheet(isPresented: Bindable(model.assistant).isOpen, onDismiss: composeNext) {
             AssistantView(window: model, model: model.assistant).padding(.top, 8).presentationDragIndicator(.visible).environment(app)
         }
-        .sheet(item: $composing) { PhoneComposer(request: $0).environment(app) }
+        .sheet(item: $composing, onDismiss: takeShared) { PhoneComposer(request: $0).environment(app) }
+        // Files are in a draft of one mailbox, so it is chosen before they go there.
+        .confirmationDialog("Send From", isPresented: Binding { shared != nil } set: { if !$0 { leaveShared() } }, titleVisibility: .visible, presenting: shared) { mail in
+            ForEach(app.accounts) { account in Button(account.account.email) { compose(mail, from: account.id) } }
+        }
+        .onChange(of: phase) { if phase == .active { takeShared() } }
         .onAppear {
             app.showComposer = { request in
                 guard model.panel != nil || model.assistant.isOpen else { return composing = request }
@@ -45,9 +55,11 @@ struct PhoneRoot: View {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.start()
             takePendingThread()
+            takeShared()
         }
         .onChange(of: app.accounts) {
             model.observe()
+            takeShared()
             takePendingThread()
         }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
@@ -73,6 +85,24 @@ struct PhoneRoot: View {
     private func composeNext() {
         composing = next ?? composing
         next = nil
+    }
+
+    private func takeShared() {
+        guard shared == nil, let first = app.accounts.first?.id, let mail = SharedMail.folder.flatMap(SharedMail.next), mail.id != taken else { return }
+        if let account = model.accountId ?? (app.accounts.count == 1 || mail.files.isEmpty ? first : nil) { compose(mail, from: account) } else { shared = mail }
+    }
+
+    /// The question is gone. Without an answer the user wants no message. The answer can come just after this.
+    private func leaveShared() {
+        let mail = shared
+        shared = nil
+        Task { if let mail, mail.id != taken { SharedMail.folder.map(mail.remove) } }
+    }
+
+    private func compose(_ mail: SharedMail, from account: String) {
+        guard let folder = SharedMail.folder else { return }
+        taken = mail.id
+        app.openComposer(ComposeRequest(accountId: account, shared: mail, in: folder))
     }
 
     private func takePendingThread() {

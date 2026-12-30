@@ -262,6 +262,23 @@ import Testing
         #expect(opened.map(\.subject) == ["Hi"] && opened.first?.accountId == "a" && opened.first?.to == "ada")
     }
 
+    @Test func sharedMailWaitsUntilItIsWhole() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString), file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(SharedMail.next(in: folder) == nil)
+        try Data("x".utf8).write(to: file)
+        var mail = SharedMail()
+        // A name is only a name, wherever it says it is.
+        for name in ["a.txt", "../../a.txt"] { try mail.add(file, name: name, in: folder) }
+        #expect(SharedMail.next(in: folder) == nil)
+        try mail.save(in: folder)
+        #expect(SharedMail.next(in: folder) == mail && mail.files == ["a.txt", "a.txt"])
+        #expect(try mail.urls(in: folder).map { try String(contentsOf: $0, encoding: .utf8) } == ["x", "x"])
+        #expect(mail.urls(in: folder).allSatisfy { $0.standardized.path.hasPrefix(folder.path) })
+        mail.remove(from: folder)
+        #expect(SharedMail.next(in: folder) == nil)
+    }
+
     @Test func aRowIsUnreadForWhatIsInTheInbox() async throws {
         func thread() async throws -> ThreadSummary { let id = ThreadID(accountId: "a", threadId: "t"); return ThreadSummary(id: id, latest: .max, messages: try await db.messages(in: id), labelIds: []) }
         try await add("1", thread: "t", roles: "", read: false)
