@@ -317,6 +317,8 @@ private extension Filter {
             patch("m1", thread: "new", fields(at: now - day, labels: "\"L1\"", subject: "Lasku")),
             patch("m2", thread: "old", fields(at: now - 90 * day, subject: "Lasku vanha")),
             patch("m3", thread: "bin", fields(at: now, roles: "\"trash\"", subject: "Lasku roska")),
+            patch("m4", thread: "mine", fields(at: now - 15 * day, roles: "\"sent\"")),
+            patch("m5", thread: "james", fields(at: now - 15 * day, from: "James")),
             bodies: [BodyObservation(key: MessageKey(accountId: "a", messageId: "m2"), text: "lasku",
                                      attachments: [Attachment(attachmentId: "1", filename: "a.pdf", mimeType: "application/pdf", size: 6_000_000, inline: false)]),
                      BodyObservation(key: MessageKey(accountId: "a", messageId: "m1"), text: "lasku")])
@@ -329,6 +331,10 @@ private extension Filter {
         #expect(try await find("in:trash") == ["bin"])
         #expect(try await find("subject:lasku -subject:vanha") == ["new"])
         #expect(try await find("lasku") == ["new", "old"])
+        #expect(try await find("lasku -- vanha") == ["old"])
+        // Gmail's word for the user's own address. Taken for a name, it found everybody with these two letters in theirs.
+        #expect(try await find("from:me") == ["mine"])
+        #expect(try await find("to:me").isEmpty)
         // Only the server can answer this one, so nothing is guessed.
         #expect(try await find("filename:pdf").isEmpty)
         #expect(try await find("after:2099-01-01").isEmpty)

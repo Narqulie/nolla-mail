@@ -16,6 +16,7 @@ public struct SearchQuery: Hashable, Sendable {
             let value = pair.count == 2 ? pair[1].trimmingCharacters(in: ["\""]) : ""
             guard pair.count == 2, !value.isEmpty, Self.operators.contains(pair[0].lowercased()) else {
                 let word = token.trimmingCharacters(in: ["\"", "-"])
+                if word.isEmpty { continue }
                 if negative { parts.append(.not(.text(word))) } else { words.append(word) }
                 continue
             }
@@ -39,6 +40,9 @@ public struct SearchQuery: Hashable, Sendable {
     private static func filter(_ name: String, _ value: String, labels: [MailLabel], now: Date) -> Filter? {
         let ms = { (date: Date) in Int64(date.timeIntervalSince1970 * 1000) }
         switch (name, value.lowercased()) {
+        // The user's own address. Who mail to it went to, only the server can tell.
+        case ("from", "me"): return .mailbox(.sent)
+        case ("to", "me"), ("cc", "me"): return nil
         case ("from", _): return .from(value)
         case ("to", _), ("cc", _): return .to(value)
         case ("subject", _): return .subject(value)
