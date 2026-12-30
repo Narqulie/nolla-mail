@@ -19,6 +19,8 @@
 - The app opens with the accounts it knows. Accounts, tabs, labels, addresses and signatures are then read, and tried again after 30 seconds and more until all of it worked. These few requests are outside the engine's share.
 - A migration runs before the first window, so keep it short: iOS ends an app that takes long to start. Work through mail afterwards, as `indexAgain` does.
 - `Extras.swift` has the calls outside the mail API, and what goes with them: calendar replies, login codes and the warnings before a send. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.
+- Mail older than five minutes gets no notification of its own. What a check finds after a time away is counted, and `missedMail` tells of it once all of it is here. Mail that a search or an opened conversation brings is not counted.
+- A notification keeps the ids of its messages. It goes when none of them is unread in the inbox any more, wherever that happened.
 - Lists observe the database, so a write is all it takes to update every window.
 
 ## Interface
@@ -30,6 +32,9 @@ The look is shared with Mneme and follows Apple's Liquid Glass guidance (Human I
 - Colour comes from the content. A person's colour is derived from their address and tints the top of the conversation, which the toolbar picks up. The only tinted control is Send.
 - The compose button sits over the list, actions on the conversation over the conversation, and search at the trailing edge.
 - `MailAction` lists every action once, with its title, icon, key and menu shortcut. The toolbar, menu bar, context menu, swipes and Keyboard Shortcuts window all read it. Keys that move around are not actions: the window lists those itself, in `ShortcutsView`.
+- A list takes a conversation for unread by what of it is in the inbox, as the number beside Inbox does. Opening it still marks all of it as read.
+- `MailWebView` asks before it follows a link whose text names another site (`HTML.otherSite`). On the iPhone a long press shows the address. The system's own preview would load the page, so the menu must come from `contextMenuConfigurationFor`. The compiler only warns when that method no longer matches the protocol, and the page is then loaded. Try it with a link to a server of your own after changing it.
+- SwiftUI opens another window for a mail link unless a window says that it takes it. That is what `handlesExternalEvents` in `App.swift` is for.
 - An empty `Group` never runs its `task`. Views that load what they show start from a stack.
 - On the Mac a toolbar `Menu` is missing from the accessibility tree, so toolbars there use a button with a popover.
 - On the iPhone, the assistant's cards for mail offer Send only when the server itself runs the tool. Otherwise they open in the editor, since the phone cannot know what another device sent.
