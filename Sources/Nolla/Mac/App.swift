@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNUserNotificationCenter.current().setNotificationCategories([
                 UNNotificationCategory(identifier: AppModel.codeCategory, actions: [UNNotificationAction(identifier: "copy", title: "Copy Code")],
                                        intentIdentifiers: []),
+                AppModel.mailActions,
             ])
         }
         Preview.removeOldFiles()
@@ -74,7 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        let info = response.notification.request.content.userInfo
+        let info = response.notification.request.content.userInfo, sender = info["sender"] as? String
+        if await AppModel.shared.answer(response.actionIdentifier, sender: sender) { return }
         // A click on a code copies it, which is what it is wanted for.
         if let code = info["code"] as? String, !code.isEmpty { return await MainActor.run { Platform.copy(code) } }
         guard let account = info["account"] as? String, let thread = info["thread"] as? String else { return }

@@ -218,6 +218,14 @@ struct MessageView: View {
             ForEach([MailAction.reply, .replyAll, .forward], id: \.self) { action in
                 Button(action.title, systemImage: action.icon) { model.answer(message, action) }
             }
+            if !message.sent {
+                Picker("Notifications From \(sender.display)", systemImage: "bell", selection: Binding {
+                    app.notifyChoices.senders[NotifyChoices.key(for: message.sender)]
+                } set: { app.notifyChoices.senders[NotifyChoices.key(for: message.sender)] = $0 }) {
+                    Text("By Rule").tag(NotifyLevel?.none)
+                    ForEach(NotifyLevel.allCases.reversed(), id: \.self) { Text($0.title).tag(Optional($0)) }
+                }.pickerStyle(.menu)
+            }
         }
         .labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.borderless).fixedSize().contentShape(.rect.inset(by: -12)).help("Answer this message")
     }
