@@ -262,6 +262,16 @@ import Testing
         #expect(opened.map(\.subject) == ["Hi"] && opened.first?.accountId == "a" && opened.first?.to == "ada")
     }
 
+    @Test func aRowIsUnreadForWhatIsInTheInbox() async throws {
+        func thread() async throws -> ThreadSummary { let id = ThreadID(accountId: "a", threadId: "t"); return ThreadSummary(id: id, latest: .max, messages: try await db.messages(in: id), labelIds: []) }
+        try await add("1", thread: "t", roles: "", read: false)
+        #expect(try await thread().unread)
+        try await add("2", thread: "t")
+        #expect(try await !thread().unread)
+        try await add("3", thread: "t", read: false)
+        #expect(try await thread().unread)
+    }
+
     @Test func moveToInboxSaysWhenThereIsNothingToMove() async throws {
         try await add("1", thread: "t1")
         let window = try await window(select: "t1")

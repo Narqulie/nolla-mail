@@ -45,7 +45,11 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
     public var date: Date { Date(timeIntervalSince1970: Double(latest) / 1000) }
     public var newest: Message { messages.last { $0.receivedAt <= latest } ?? messages[messages.count - 1] }
     public var subject: String { messages.first?.subject ?? "" }
-    public var unread: Bool { messages.contains { !$0.read && !$0.trash } }
+    /// While some of it is in the inbox, only that part counts, as in the number beside Inbox.
+    public var unread: Bool {
+        let here = messages.filter(\.inbox)
+        return (here.isEmpty ? messages : here).contains { !$0.read && !$0.trash }
+    }
     public var starred: Bool { messages.contains { $0.starred } }
     public var hasAttachments: Bool { messages.contains { $0.hasAttachments } }
     public var hasDraft: Bool { messages.contains { $0.draft } }

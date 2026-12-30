@@ -437,7 +437,7 @@ final class WindowModel {
 
     /// Marks the open conversation as read, unless it is left at once.
     func readSoon() {
-        guard let thread = openThread, thread.unread else { return }
+        guard let thread = openThread, thread.messages.contains(where: { !$0.read }) else { return }
         // Passing over a conversation with the arrow keys does not mark it read.
         readTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
@@ -526,13 +526,13 @@ final class WindowModel {
         if !opensSelection, opened == nil, panel == nil { selection = [] }
     }
 
-    /// What an action would do to the selection.
-    func title(of action: MailAction) -> String { title(of: action, for: selection) }
     /// Reply, Reply All or Forward for one message, wherever it stands in its conversation.
     func answer(_ message: Message, _ action: MailAction) {
         app.openComposer(ComposeRequest(kind: action == .reply ? .reply : action == .replyAll ? .replyAll : .forward, message: message))
     }
 
+    /// What an action would do to the selection.
+    func title(of action: MailAction) -> String { title(of: action, for: selection) }
 
     func title(of action: MailAction, for ids: Set<ThreadID>) -> String {
         if action == .translate, let thread = openThread, translations[thread.id] != nil { return "Show Original" }
