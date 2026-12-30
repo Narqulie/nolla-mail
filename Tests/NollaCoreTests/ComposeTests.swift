@@ -323,6 +323,16 @@ private final class DraftServer: @unchecked Sendable {
         #expect(await model.send(despiteWarning: true))
     }
 
+    /// The subject of a reply is not the user's own text, and mailing lists put their name in brackets there.
+    @Test(arguments: [(ComposeRequest.Kind.reply, false), (.new, true)]) func onlyTheUsersOwnSubjectIsLookedThrough(kind: ComposeRequest.Kind, asks: Bool) async throws {
+        let app = try await app { _, path in path.hasSuffix("send-as") ? (200, Self.addresses) : path.hasSuffix("signature") ? (200, "{}") : (404, "{}") }, model = ComposeModel(app: app)
+        await model.open(kind == .new ? ComposeRequest(accountId: "a", to: at("friend")) : ComposeRequest(kind: kind, message: try await message(from: at("friend"), draft: false)))
+        model.subject = (asks ? "" : "Re: ") + "[garden] Attachment is missing"
+        model.text = NSAttributedString(string: "Thanks", attributes: RichText.base)
+        #expect(await model.send() != asks)
+        #expect((model.warning != nil) == asks)
+    }
+
     /// The address replies should go to is only known to the server. The editor does not wait for it, and the send does.
     @Test func aReplyOpensBeforeTheServerSaysWhereItGoes() async throws {
         let answer = DispatchSemaphore(value: 0)

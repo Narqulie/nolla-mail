@@ -310,6 +310,9 @@ final class ComposeModel {
         File(name: file.filename, type: file.mimeType, size: file.size, contentId: file.disposition == "inline" ? file.contentId : nil, serverId: file.id, state: .stored)
     }
 
+    /// What stands before the subject of an answer or a forward.
+    private static let answerMark = /^(?i)\s*(re|fwd?|vs|vl)\s*:\s*/
+
     private func quote(_ message: Message, _ service: MailService) async throws {
         var body = try await service.database.storedBody(message), problem: (any Error)?
         if body == nil {
@@ -318,7 +321,7 @@ final class ComposeModel {
         }
         // A reply stands without its quote. A forward without the message is only a header.
         if request.kind == .forward, body == nil { throw problem ?? MailError.server("The message to forward could not be loaded.") }
-        let plain = message.subject.replacing(/^(?i)\s*(re|fwd?|vs|vl)\s*:\s*/, with: "")
+        let plain = message.subject.replacing(Self.answerMark, with: "")
         guard request.kind != .forward else {
             subject = "Fwd: \(plain)"
             quote = HTML.forwardQuote(of: message, html: body?.html, text: body?.text)
@@ -898,7 +901,9 @@ final class ComposeModel {
         if !despiteWarning, mayBeWrongSender {
             return await question("Your other addresses could not be loaded, so this goes out from \(sender.email).")
         }
-        if !despiteWarning, let found = SendWarning.find(in: subject + "\n" + text.string, hasFiles: !attached.isEmpty) {
+        // The subject of an answer is somebody else's text.
+        let written = (subject.contains(Self.answerMark) ? "" : subject + "\n") + text.string
+        if !despiteWarning, let found = SendWarning.find(in: written, hasFiles: !attached.isEmpty) {
             return await question(found)
         }
         if let sendAt, sendAt < .now { return await fail("The time to send has passed. Choose a new one.") }
