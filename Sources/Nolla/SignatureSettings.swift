@@ -119,6 +119,11 @@ private struct SignatureEditor: View {
             text = RichText.read(choice.own)
             loaded = true
         }
+        // Quitting a Mac app closes nothing either, so it is saved while it is written.
+        .task(id: choice) {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { save() }
+        }
         .onDisappear(perform: save)
         // An iPhone may end an app in the background without closing anything.
         .onChange(of: phase) { if phase != .active { save() } }
