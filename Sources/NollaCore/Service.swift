@@ -160,8 +160,8 @@ public final class MailService: Sendable {
         throw missing.isGone ? MailError.server("This message is no longer in the mailbox.") : .noVerdict("The server could not load this message. Try again later.")
     }
 
-    public func completeThread(_ id: ThreadID) async throws {
-        try await engines.all[id.accountId]?.completeThread(id.threadId)
+    public func completeThread(_ id: ThreadID, unasked: Bool = false) async throws {
+        try await engines.all[id.accountId]?.completeThread(id.threadId, unasked: unasked)
     }
 
     /// Ids the server found, per account, whether every account could be asked, and whether one of them can have more.

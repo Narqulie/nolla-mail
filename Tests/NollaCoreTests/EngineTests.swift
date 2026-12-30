@@ -138,6 +138,17 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.nextOperation(account: "a")?.change == .archive)
     }
 
+    /// Looking through mail must not go on using up a quota that is empty. What the user asks for is still tried.
+    @Test func openingMailWaitsDuringARest() async throws {
+        let engine = engine { _, path in path.hasSuffix("scopes") ? (200, #"{"scopes":[],"nextPage":null}"#) : (429, Self.throttled) }
+        for _ in 0..<2 { _ = try await engine.step() }
+        func asked() -> Int { StubServer.requests(host).count { $0.hasSuffix("conversation-membership") } }
+        await #expect(throws: MailError.self) { try await engine.completeThread("t", unasked: true) }
+        #expect(asked() == 0)
+        await #expect(throws: MailError.self) { try await engine.completeThread("t") }
+        #expect(asked() == 1)
+    }
+
     @Test func aChangeThatKeepsFailingIsGivenUp() async throws {
         try await db.enqueue(.archive, messages: ["m1"], account: "a")
         let engine = engine { _, _ in (500, "{}") }

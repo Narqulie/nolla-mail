@@ -55,7 +55,13 @@ struct ThreadView: View {
             }
             .onChange(of: thread.messages.map(\.id)) { old, new in expanded.formUnion(Set(new).subtracting(old).intersection(Set(new.suffix(1)))) }
         }
-        .task { try? await app.service?.completeThread(thread.id) }
+        .task {
+            // Costs Gmail units, so not for a conversation that is only passed over with the arrow keys.
+            do {
+                try await Task.sleep(for: .milliseconds(600))
+                try await app.service?.completeThread(thread.id, unasked: true)
+            } catch {}
+        }
         .task(id: thread.messages.map(\.id)) { rules = (try? await app.service?.ruleRuns(for: thread.messages.filter { !$0.sent && !$0.draft })) ?? rules }
     }
 }

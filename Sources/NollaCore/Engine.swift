@@ -414,8 +414,9 @@ public actor Engine {
         return result.unresolved
     }
 
-    /// Completes a conversation with messages older than the local copy reaches.
-    func completeThread(_ threadId: String) async throws {
+    /// Completes a conversation with messages older than the local copy reaches. `unasked` means nobody waits for them.
+    func completeThread(_ threadId: String, unasked: Bool = false) async throws {
+        if unasked, restUntil > now() { throw MailError.paused(seconds: restUntil.timeIntervalSince(now())) }
         var page: String?
         repeat {
             let result: MembershipResult = try await mail("conversation-membership", units: Self.unitsPerThread, [
