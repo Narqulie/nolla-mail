@@ -81,6 +81,10 @@ CONFIG=debug scripts/bundle.sh
 NOLLA_SERVER=http://localhost:3017 NOLLA_COOKIE="$(cat /tmp/nolla-cookie)" dist/Nolla.app/Contents/MacOS/Nolla
 ```
 
+A debug build has a bundle id of its own, `com.narqulie.nolla.debug`, so its settings stay apart from those of the installed app.
+
+A build signed with an Apple Development certificate is not notarized. Put into `/Applications` over the copy from Homebrew, it does not start until you answer macOS, which asks whether to open it. The question can stand behind other windows, and Nolla shows nothing until then.
+
 The stack does not decode non-English subjects and file names the way Gmail does, so they look garbled there.
 
 ## Release

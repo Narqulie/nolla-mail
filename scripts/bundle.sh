@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 VERSION=${VERSION:-0.2.4}
 CONFIG=${CONFIG:-release}
 SIGN_ID=${SIGN_ID:-Apple Development}
+# A development build is an app of its own, so that trying it does not touch the settings of the installed one.
+ID=com.narqulie.nolla
+[ "$CONFIG" = release ] || ID+=.debug
 swift build -c "$CONFIG" --product Nolla
 APP=dist/Nolla.app
 rm -rf "$APP"
@@ -19,7 +22,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Nolla</string>
-<key>CFBundleIdentifier</key><string>com.narqulie.nolla</string>
+<key>CFBundleIdentifier</key><string>$ID</string>
 <key>CFBundleExecutable</key><string>Nolla</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
