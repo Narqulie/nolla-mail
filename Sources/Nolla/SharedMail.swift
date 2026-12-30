@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// What another app on the iPhone hands to Nolla. The share extension writes it down, and the app opens a message with it.
 nonisolated struct SharedMail: Codable, Identifiable, Equatable {
@@ -24,7 +25,10 @@ nonisolated struct SharedMail: Codable, Identifiable, Equatable {
 
     /// Takes a copy of a file, which another app can delete at once.
     mutating func add(_ file: URL, name: String, in folder: URL) throws {
-        let name = (name as NSString).lastPathComponent, home = place(in: folder).appending(path: "\(files.count)")
+        var name = (name as NSString).lastPathComponent
+        // "Screenshot at 12.30" has no ending, and without the right one a photo would not be taken for a photo.
+        if !file.pathExtension.isEmpty, UTType(filenameExtension: (name as NSString).pathExtension) != UTType(filenameExtension: file.pathExtension) { name += ".\(file.pathExtension)" }
+        let home = place(in: folder).appending(path: "\(files.count)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: file, to: home.appending(path: name))
         files.append(name)

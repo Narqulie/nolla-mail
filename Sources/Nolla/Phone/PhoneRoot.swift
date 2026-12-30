@@ -16,6 +16,7 @@ struct PhoneRoot: View {
     @State private var shared: SharedMail?
     /// The one a message was opened for. It is there until the message has read it.
     @State private var taken: UUID?
+    @State private var waiting: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -39,12 +40,13 @@ struct PhoneRoot: View {
         .sheet(isPresented: Bindable(model.assistant).isOpen, onDismiss: composeNext) {
             AssistantView(window: model, model: model.assistant).padding(.top, 8).presentationDragIndicator(.visible).environment(app)
         }
-        .sheet(item: $composing, onDismiss: takeShared) { PhoneComposer(request: $0).environment(app) }
+        .sheet(item: $composing) { PhoneComposer(request: $0).environment(app) }
         // Files are in a draft of one mailbox, so it is chosen before they go there.
         .confirmationDialog("Send From", isPresented: Binding { shared != nil } set: { if !$0 { leaveShared() } }, titleVisibility: .visible, presenting: shared) { mail in
             ForEach(app.accounts) { account in Button(account.account.email) { compose(mail, from: account.id) } }
         }
         .onChange(of: phase) { if phase == .active { takeShared() } }
+        .onChange(of: composing?.id) { if composing == nil { takeShared() } }
         .onAppear {
             app.showComposer = { request in
                 guard model.panel != nil || model.assistant.isOpen else { return composing = request }
@@ -88,6 +90,19 @@ struct PhoneRoot: View {
     }
 
     private func takeShared() {
+        waiting?.cancel()
+        waiting = Task {
+            guard let mail = SharedMail.folder.flatMap(SharedMail.next), mail.id != taken else { return }
+            if composing == nil { (model.panel, model.assistant.isOpen) = (nil, false) } else {
+                app.show(Toast(text: "Send or close this message first. What you shared then opens in a new one.", isError: true))
+            }
+            // Nothing can show over another sheet, and a message that is being written stays.
+            repeat { try? await Task.sleep(for: .milliseconds(300)) } while !Task.isCancelled && Platform.showsSheet
+            if !Task.isCancelled { openShared() }
+        }
+    }
+
+    private func openShared() {
         guard shared == nil, let first = app.accounts.first?.id, let mail = SharedMail.folder.flatMap(SharedMail.next), mail.id != taken else { return }
         if let account = model.accountId ?? (app.accounts.count == 1 || mail.files.isEmpty ? first : nil) { compose(mail, from: account) } else { shared = mail }
     }

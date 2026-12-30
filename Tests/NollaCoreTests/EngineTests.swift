@@ -24,9 +24,8 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     static var body: JSON { Thread.current.threadDictionary["body"] as? JSON ?? .null }
     nonisolated(unsafe) private static var bodies: [String: [(what: String, body: Data)]] = [:]
     /// The JSON sent to a path, oldest first.
-    static func sent(_ host: String, to what: String) -> [JSON] {
-        lock.withLock { bodies[host] ?? [] }.filter { $0.what == what }.compactMap { try? JSONDecoder().decode(JSON.self, from: $0.body) }
-    }
+    static func sent(_ host: String, to what: String) -> [JSON] { data(host, to: what).compactMap { try? JSONDecoder().decode(JSON.self, from: $0) } }
+    static func data(_ host: String, to what: String) -> [Data] { lock.withLock { bodies[host] ?? [] }.filter { $0.what == what }.map(\.body) }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

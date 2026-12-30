@@ -22,6 +22,8 @@ enum Platform {
     static func refuse() { AppModel.shared.show(Toast(text: "This works on mail from one sender.", isError: true)) }
     static func setBadge(_ count: Int) { UNUserNotificationCenter.current().setBadgeCount(count) }
     static func bringForward() {}
+    /// Whether a sheet or a question is in front of the app.
+    static var showsSheet: Bool { window?.rootViewController?.presentedViewController != nil }
 
     static func connected(_ service: MailService, folder: URL) {
         // The server has the mail, so it need not go into a backup of the iPhone.

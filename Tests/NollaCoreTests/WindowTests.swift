@@ -277,6 +277,12 @@ import Testing
         #expect(mail.urls(in: folder).allSatisfy { $0.standardized.path.hasPrefix(folder.path) })
         mail.remove(from: folder)
         #expect(SharedMail.next(in: folder) == nil)
+        // The ending says what a file is, so it has the right one.
+        let photo = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).jpeg")
+        try Data("x".utf8).write(to: photo)
+        var photos = SharedMail()
+        for name in ["At 12.30.15", "Beach", "a.jpg"] { try photos.add(photo, name: name, in: folder) }
+        #expect(photos.files == ["At 12.30.15.jpeg", "Beach.jpeg", "a.jpg"])
     }
 
     @Test func aRowIsUnreadForWhatIsInTheInbox() async throws {

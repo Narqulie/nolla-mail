@@ -29,7 +29,9 @@ final class ShareController: UIViewController {
     }
 
     private func collect(in folder: URL) async throws -> SharedMail {
-        var mail = SharedMail(), texts: [String] = []
+        var mail = SharedMail(), texts: [String] = [], whole = false
+        // What was copied before something failed is of no use.
+        defer { if !whole { mail.remove(from: folder) } }
         func add(_ text: String?) {
             guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !texts.contains(text) else { return }
             texts.append(text)
@@ -48,13 +50,14 @@ final class ShareController: UIViewController {
                 } else if let type = provider.registeredTypeIdentifiers.first(where: { UTType($0) == .jpeg }) ?? provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .data) == true && UTType($0) != .fileURL }) {
                     // The file is gone when the closure ends, so it is copied inside.
                     mail = try await copy(provider, type, into: mail, folder)
-                }
+                } else { throw CocoaError(.fileReadUnsupportedScheme) }
             }
             // A browser gives the name of the page here.
             if isPage, mail.subject.isEmpty { mail.subject = given ?? "" } else { add(given) }
         }
         mail.text = texts.joined(separator: "\n\n")
         guard !mail.text.isEmpty || !mail.files.isEmpty else { throw CocoaError(.fileReadUnsupportedScheme) }
+        whole = true
         return mail
     }
 
@@ -71,9 +74,8 @@ final class ShareController: UIViewController {
         return try await withCheckedThrowingContinuation { done in
             _ = provider.loadFileRepresentation(forTypeIdentifier: type) { file, error in
                 guard let file else { return done.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
-                var mail = mail, name = given ?? file.lastPathComponent
-                if (name as NSString).pathExtension.isEmpty, !file.pathExtension.isEmpty { name += ".\(file.pathExtension)" }
-                done.resume(with: Result { try mail.add(file, name: name, in: folder); return mail })
+                var mail = mail
+                done.resume(with: Result { try mail.add(file, name: given ?? file.lastPathComponent, in: folder); return mail })
             }
         }
     }

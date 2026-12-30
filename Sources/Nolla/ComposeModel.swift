@@ -180,11 +180,12 @@ final class ComposeModel {
             if newValue.accountId != accountId {
                 leaveDraft()
                 accountId = newValue.accountId
-                (aliases, alias) = ([], nil)
+                (aliases, alias, signature, signatureChoice) = ([], nil, "", SignatureChoice())
                 Task { await loadIdentity(preferring: []) }
             } else {
                 alias = aliases.first { $0.email == newValue.email }
-                useSignature()
+                // In a draft without a known one, the text can hold a signature from another device.
+                if request.kind != .draft || !signature.isEmpty { useSignature() }
             }
             edited(true)
             // A message that has left one account is nowhere else yet.

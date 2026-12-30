@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import ImageIO
 import SwiftUI
 import Testing
 @testable import Nolla
@@ -2104,6 +2105,25 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.subject == "A page" && model.text.string == "https://x.fi")
         try await arrived(model)
         #expect(server.files == ["a.txt"])
+    }
+
+    /// A photo as the iPhone keeps it: in a format of its own, with the place.
+    @Test func aSharedPhotoLosesItsPlace() async throws {
+        let server = DraftServer(), app = try await app(server.answer)
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString), file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).heic")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawing = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let target = try #require(CGImageDestinationCreateWithURL(file as CFURL, "public.heic" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, drawing.makeImage()!, [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 61.5, kCGImagePropertyGPSLatitudeRef: "N"]] as CFDictionary)
+        #expect(try CGImageDestinationFinalize(target) && Photo.hasPlace(Data(contentsOf: file)))
+        var mail = SharedMail()
+        try mail.add(file, name: "Beach", in: folder)
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(accountId: "a", shared: mail, in: folder))
+        try await arrived(model)
+        #expect(server.files == ["Beach.jpg"] && model.files.first?.type == "image/jpeg")
+        let sent = try #require(StubServer.data(host, to: "POST attachments").first)
+        #expect(!Photo.hasPlace(sent) && sent.starts(with: [0xFF, 0xD8]))
     }
 
     /// The same chat can be open in two windows, and its card shows again after a restart.
