@@ -22,7 +22,12 @@ enum KeyMonitor {
 
     private static func handle(_ event: NSEvent) -> Bool {
         guard let window = event.window, window.attachedSheet == nil, let entry = windows[ObjectIdentifier(window)],
-              let model = entry.model, !(window.firstResponder is NSText),
+              let model = entry.model, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
+        if model.finder.held != nil {
+            if event.keyCode == 53 { model.finder.close() } else { model.finder.held?.append(event) }
+            return true
+        }
+        guard !(window.firstResponder is NSText),
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               !model.paletteOpen, let typed = event.characters else { return false }
         // An open popover comes first: Escape closes it, and other keys must not act on mail behind it.

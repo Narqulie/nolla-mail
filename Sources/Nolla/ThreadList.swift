@@ -63,7 +63,7 @@ struct ThreadList: View {
                 if !model.tabs.isEmpty { TabStrip(model: model) }
                 if model.isSearching {
                     HStack {
-                        Text(model.searchingServer ? "Searching the whole mailbox" : "\(model.threads.count) conversations").foregroundStyle(.secondary)
+                        Text(model.searchingServer ? "Searching the whole mailbox" : model.threads.count == 1 ? "1 conversation" : "\(model.threads.count) conversations").foregroundStyle(.secondary)
                         Spacer()
                         Button("Options…") { model.searchOptionsOpen = true }.linkButton().help("Search Options (⌥⌘F)")
                     }.font(.callout).padding(.horizontal, 16).padding(.vertical, 6)

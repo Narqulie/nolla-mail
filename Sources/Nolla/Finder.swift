@@ -27,8 +27,29 @@ final class Finder {
     }
     private func place(of hit: Hit) -> Int { messages.prefix { $0 != hit.message }.reduce(0) { $0 + (counts[$1] ?? 0) } + hit.index }
 
-    func open() { (isOpen, asked) = (true, asked + 1) }
-    func close() { (isOpen, text) = (false, "") }
+    #if os(macOS)
+    /// Keys typed before the field has the cursor, which would act on mail otherwise. Nil when it has.
+    @ObservationIgnored var held: [NSEvent]?
+    /// Hands the held keys to the window again, in order and before any that came later.
+    func release() {
+        let keys = held ?? []
+        held = nil
+        for key in keys.reversed() { NSApp.postEvent(key, atStart: true) }
+    }
+    #endif
+
+    func open() {
+        (isOpen, asked) = (true, asked + 1)
+        #if os(macOS)
+        held = held ?? []
+        #endif
+    }
+    func close() {
+        (isOpen, text) = (false, "")
+        #if os(macOS)
+        held = nil
+        #endif
+    }
 
     /// A page has looked. Pages are ready in any order, and until the user goes on, the first hit of the conversation is the one shown.
     func found(_ count: Int, in message: String, for searched: String) {
@@ -78,11 +99,15 @@ struct FindBar: View {
         // Glass would let the text of the mail through.
         .background(.thickMaterial, in: .capsule)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        // On the Mac a field cannot take the cursor in the pass that shows it, and keys would go on to act on mail.
+        // On the Mac a field cannot take the cursor in the pass that shows it.
         .task(id: finder.asked) {
             focused = false
             await Task.yield()
             focused = true
+            #if os(macOS)
+            for _ in 0..<100 where !(NSApp.keyWindow?.firstResponder is NSText) { try? await Task.sleep(for: .milliseconds(10)) }
+            if !Task.isCancelled { finder.release() }
+            #endif
         }
     }
 }
