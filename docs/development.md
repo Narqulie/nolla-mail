@@ -79,6 +79,12 @@ Every open message is a web process of its own, and an iPhone has no room for ma
 
 On the Mac single letters are commands. `Finder.held` keeps what is typed before the field has the cursor.
 
+## Notifications
+
+New mail comes before the server has sorted it, and iOS can put the app to sleep at any time. So `AppModel.notify` first hands the system a notification for 20 seconds later, and `MailService.sort` then asks the server until it knows the rules. The answer replaces that notification or takes it back. The system keeps a waiting notification when another of the same name is shown, so it has to be removed first.
+
+`NotifyChoices.suggested` gives the levels until the user changes them: by kind for Inbox Zero's own rules, by the words in the name for others. The choices are in the settings of the app, not in the database, and go when the user signs out.
+
 ## Mail HTML
 
 `TagWalk` goes through mail once and sees every tag a browser would. Use `HTML.filter` to remove something from mail, not a regular expression: one that searches ahead from every tag can be made to run for minutes, and removing text can join its surroundings into a new tag.

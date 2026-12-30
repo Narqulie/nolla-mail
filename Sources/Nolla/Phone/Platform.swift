@@ -25,10 +25,13 @@ enum Platform {
     /// Whether a sheet or a question is in front of the app.
     static var showsSheet: Bool { window?.rootViewController?.presentedViewController != nil }
 
+    /// Whether the server shows notifications of its own, for mail to reply to and for login codes.
+    static let serverTells = true
     /// Work that goes on when the app is no longer in front. iOS gives it up to half a minute before the app sleeps.
     static func finish(_ work: () async -> Void) async {
         var id = UIBackgroundTaskIdentifier.invalid
         func end() {
+            guard id != .invalid else { return }
             UIApplication.shared.endBackgroundTask(id)
             id = .invalid
         }

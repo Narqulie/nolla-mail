@@ -26,6 +26,8 @@ import Testing
         #expect(choices.decide(from: "Ada", account: "a", runs: runs) == (.quiet, "Finance"))
         // The rule was not applied.
         #expect(choices.decide(from: "Ada", account: "a", runs: [run("To Reply", "TO_REPLY", "SKIPPED")]) == (.notify, nil))
+        choices.unsorted["a"] = .off
+        #expect(choices.decide(from: "Ada", account: "a", runs: nil).level == .notify)
         choices.unsorted["a"] = .quiet
         #expect(choices.decide(from: "Ada", account: "a", runs: []).level == .quiet && choices.decide(from: "Ada", account: "b", runs: []).level == .notify)
         choices.senders[NotifyChoices.key(for: "Ada <ADA\("@")example.com>")] = .off
@@ -34,7 +36,7 @@ import Testing
     }
 
     /// Answers of the server, one after the other, and what is told in the end.
-    private func told(_ answers: [String?], seconds: Double = 5, read: Bool = false) async throws -> (told: [String], asked: Int) {
+    private func told(_ answers: [String?], seconds: Double = 2.5, read: Bool = false, serverTells: Bool = false, cancelAfter: Double? = nil) async throws -> [String] {
         let db = try MailDatabase(), host = host
         try await db.setAccounts([Account(id: "a", email: "a", provider: "google", disconnected: false)])
         try await db.pool.write { [db] in
@@ -48,32 +50,50 @@ import Testing
         }, database: db)
         let messages = try await db.pool.read { try Message.fetchAll($0, sql: "SELECT * FROM message ORDER BY id") }
         nonisolated(unsafe) var told: [String] = []
-        await service.sort(messages, until: .now + seconds, pause: 0.01, decide: { NotifyChoices().decide(from: $0.sender, account: "a", runs: $1) }) { told.append("\($0.id) \($1.level) \($1.reason ?? "")") }
-        return (told, StubServer.requests(host).count)
+        let work = Task {
+            await service.sort(messages, until: .now + seconds, pause: 0.05, serverTells: serverTells, decide: { NotifyChoices().decide(from: $0.sender, account: "a", runs: $1) }) { told.append("\($0.id) \($1.level) \($1.reason ?? "")") }
+        }
+        if let cancelAfter {
+            try await Task.sleep(for: .seconds(cancelAfter))
+            work.cancel()
+        }
+        await work.value
+        return told
     }
     private static func sorted(_ id: String, _ rules: (String, String)...) -> String {
-        #""\#(id)":[\#(rules.map { #"{"id":"\#($0.0)","status":"\#($0.1)","rule":\#($0.0.isEmpty ? "null" : #"{"id":"r","name":"\#($0.0)"}"#),"actionItems":[]}"# }.joined(separator: ","))]"#
+        #""\#(id)":[\#(rules.map { #"{"id":"\#($0.0)","status":"\#($0.1)","rule":\#($0.0.isEmpty ? "null" : #"{"id":"r","name":"\#($0.0)","systemType":\#($0.0 == "To Reply" ? "\"TO_REPLY\"" : "null")}"#),"actionItems":[]}"# }.joined(separator: ","))]"#
     }
+    private static let dev = sorted("m", ("Dev", "APPLIED")), needsAction = sorted("n", ("Needs action", "APPLYING"))
 
+    /// A failure and an empty answer say nothing. What notifies goes out at once, and what does not is held to the end.
     @Test(.timeLimit(.minutes(1))) func waitsUntilMailIsSorted() async throws {
-        let m = Self.sorted("m", ("Dev", "APPLIED")), n = Self.sorted("n", ("Needs action", "APPLYING"))
-        // A failure and an empty answer say nothing. What notifies goes out at once, and what does not is looked at again.
-        let result = try await told([nil, "", n, m + "," + n, m])
-        #expect(result.told == ["n notify Needs action", "m off Dev"] && result.asked == 5)
+        #expect(try await told([nil, "", Self.needsAction, Self.dev]) == ["n notify Needs action", "m off Dev"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func aLouderRuleThatFollowsCounts() async throws {
-        let both = Self.sorted("m", ("Dev", "APPLIED"), ("Needs action", "APPLIED")), n = Self.sorted("n", ("", "SKIPPED"))
-        #expect(try await told([Self.sorted("m", ("Dev", "APPLIED")) + "," + n, both]).told == ["n notify ", "m notify Needs action"])
+    /// The server writes a draft before it says that mail is to be replied to.
+    @Test(.timeLimit(.minutes(1))) func aLouderRuleThatFollowsLateCounts() async throws {
+        let both = Self.sorted("m", ("Dev", "APPLIED"), ("To Reply", "APPLIED"))
+        #expect(try await told([Self.dev, Self.dev, Self.dev, Self.dev, both]) == ["m notify To Reply"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func aRuleStillAtWorkIsNotTheLastWord() async throws {
-        let working = Self.sorted("m", ("Dev", "APPLYING")) + "," + Self.sorted("n", ("", "SKIPPED"))
-        let result = try await told([working], seconds: 0.5)
-        #expect(result.told == ["n notify "])
+    /// The iPhone would tell of it twice.
+    @Test(.timeLimit(.minutes(1))) func mailTheServerTellsOfIsHeld() async throws {
+        #expect(try await told([Self.sorted("m", ("To Reply", "APPLIED")) + "," + Self.needsAction], serverTells: true) == ["n notify Needs action", "m notify To Reply"])
+    }
+
+    /// iOS wants the app to sleep before the time is over. What is known then has to do.
+    @Test(.timeLimit(.minutes(1))) func whatIsKnownCountsWhenTimeIsCut() async throws {
+        let start = Date.now
+        #expect(try await told([Self.dev], seconds: 30, cancelAfter: 1) == ["m off Dev"])
+        #expect(start.timeIntervalSinceNow > -10)
     }
 
     @Test(.timeLimit(.minutes(1))) func mailReadMeanwhileIsNotToldOf() async throws {
-        #expect(try await told([Self.sorted("m", ("Needs action", "APPLIED")) + "," + Self.sorted("n", ("", "SKIPPED"))], read: true).told == ["m off ", "n off "])
+        #expect(try await told([Self.needsAction + "," + Self.dev], read: true) == ["n off ", "m off "])
+    }
+
+    @Test func aServerThatHangsIsNotWaitedFor() async {
+        #expect(await MailService.within(0.05) { try await Task.sleep(for: .seconds(30)); return 1 } == nil)
+        #expect(await MailService.within(30) { 1 } == 1)
     }
 }

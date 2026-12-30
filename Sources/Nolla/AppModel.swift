@@ -187,7 +187,11 @@ final class AppModel {
         guard let service else { return }
         tasks.forEach { $0.cancel() }
         badgeTask?.cancel()
-        sortings.values.forEach { $0.cancel() }
+        // Without their entry here they tell of nothing more.
+        let running = sortings.values
+        sortings = [:]
+        for task in running { task.cancel() }
+        for task in running { await task.value }
         await spotlight?.stop()
         spotlight = nil
         // Mail that nobody is signed in for must not show in the system's search. What stays here goes there again after signing in.
@@ -395,7 +399,7 @@ final class AppModel {
         let center = UNUserNotificationCenter.current()
         var done: [String] = []
         let requests = await center.deliveredNotifications().map(\.request), shown = Set(requests.map(\.identifier))
-        for request in requests {
+        for request in await requests + center.pendingNotificationRequests() {
             let info = request.content.userInfo
             if let id = info["messageId"] as? String, let account = info["emailAccountId"] as? String {
                 // The server told of it. It can be faster than the mail, which is then not here yet.
@@ -407,7 +411,9 @@ final class AppModel {
             let ids = info["messages"] as? [String] ?? [request.identifier]
             if let left = try? await database.unread(among: ids, account: account), left.isEmpty { done.append(request.identifier) }
         }
-        if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
+        guard !done.isEmpty else { return }
+        center.removeDeliveredNotifications(withIdentifiers: done)
+        center.removePendingNotificationRequests(withIdentifiers: done)
     }
 
     private var notifies: Bool {
@@ -416,8 +422,10 @@ final class AppModel {
 
     /// One notification per account for all the mail that came while this device was away.
     private func notifyMissed(_ messages: [Message]) {
-        guard notifies, let database = service?.database, let account = messages.first?.accountId else { return }
-        Task {
+        guard notifies, let service, let account = messages.first?.accountId else { return }
+        let database = service.database, id = UUID()
+        sortings[id] = Task { await Platform.finish {
+            defer { sortings[id] = nil }
             let name = "missed-\(account)-", center = UNUserNotificationCenter.current()
             // A computer that wakes now and then in the night adds to what is already there. The new one has a name of its own, or
             // else tidying up after the old one could take it along.
@@ -426,12 +434,13 @@ final class AppModel {
             guard let all = try? await database.unread(among: known + messages.map(\.id), account: account), !all.isEmpty else { return }
             defer { center.removeDeliveredNotifications(withIdentifiers: earlier.map(\.identifier)) }
             // This mail came a while ago and has been sorted. When the server cannot say how, all of it counts.
-            var runs: [String: [RuleRun]]? = [:]
-            for start in stride(from: 0, to: all.count, by: 50) {
-                let some = try? await service?.sorting(of: Array(all[start..<min(start + 50, all.count)]))
-                if let some { runs?.merge(some) { $1 } } else { runs = nil }
+            let runs = await MailService.within(10) {
+                var runs: [String: [RuleRun]] = [:]
+                for start in stride(from: 0, to: all.count, by: 50) { runs.merge(try await service.sorting(of: Array(all[start..<min(start + 50, all.count)]))) { $1 } }
+                return runs
             }
-            let decided = all.map { message in (message, runs.map { decide(message, $0[message.id] ?? []) } ?? (level: .notify, reason: nil)) }.filter { $0.1.level > .off }
+            guard sortings[id] != nil else { return }
+            let decided = all.map { ($0, decide($0, runs?[$0.id])) }.filter { $0.1.level > .off }
             let unread = decided.map(\.0), isLoud = decided.contains { $0.1.level == .notify }
             guard unread.count > 1 else {
                 if let (message, notice) = decided.first { await tell(message, notice) }
@@ -444,7 +453,7 @@ final class AppModel {
             content.threadIdentifier = account
             content.userInfo = ["account": account, "messages": unread.map(\.id)]
             try? await center.add(UNNotificationRequest(identifier: name + UUID().uuidString, content: content, trigger: nil))
-        }
+        } }
     }
 
     /// "Leah, Rina Levi and 3 others".
@@ -458,10 +467,18 @@ final class AppModel {
     /// How long new mail waits for Inbox Zero to sort it.
     private static let patience = 20.0
     private var sortings: [UUID: Task<Void, Never>] = [:]
-    /// When the notifications of all mail so far are out. The iPhone sleeps again after that.
-    func finishNotifying() async { for task in sortings.values { await task.value } }
+    /// Returns when the notifications of all mail so far are out. At `end` what is known by then has to do.
+    func finishNotifying(by end: Date) async {
+        let running = Array(sortings.values)
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+            running.forEach { $0.cancel() }
+        }
+        for task in running { await task.value }
+        limit.cancel()
+    }
 
-    private func decide(_ message: Message, _ runs: [RuleRun]) -> MailService.Notice {
+    private func decide(_ message: Message, _ runs: [RuleRun]?) -> MailService.Notice {
         Self.code(in: message) != nil ? (.notify, nil) : notifyChoices.decide(from: message.sender, account: message.accountId, runs: runs)
     }
     private static func code(in message: Message) -> String? { LoginCode.find(subject: message.subject, preview: HTML.plainText(message.preview)) }
@@ -473,15 +490,16 @@ final class AppModel {
             var unsorted: [Message] = []
             for message in messages {
                 if Self.code(in: message) != nil || notifyChoices.senders[NotifyChoices.key(for: message.sender)] != nil {
-                    await tell(message, decide(message, []))
+                    await tell(message, decide(message, nil))
                 } else {
                     // The system shows this one by itself, also when Nolla is put to sleep or the server never answers.
                     await tell(message, (.notify, nil), at: end)
                     unsorted.append(message)
                 }
             }
-            // Once the system has shown them, telling again would be too much.
-            await Platform.finish { await service.sort(unsorted, until: end - 1, decide: decide) { await self.tell($0, $1) } }
+            await Platform.finish {
+                await service.sort(unsorted, until: end - 2, serverTells: Platform.serverTells, decide: decide) { if self.sortings[id] != nil { await self.tell($0, $1) } }
+            }
             sortings[id] = nil
         }
     }

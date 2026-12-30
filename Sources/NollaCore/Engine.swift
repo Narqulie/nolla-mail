@@ -55,8 +55,8 @@ public actor Engine {
     private var behind: Set<String> = [], putOff: [String: Int] = [:]
     /// The newest mail is to be looked up before the engine reads through the changes since the last time.
     private var wantsNewest = false, newestRefused = false
-    /// The inbox had more than one look brings, and how far back the listing has come.
-    private var inboxHasMore = false, listedBackTo = Int64.max
+    /// The inbox may have more than one look brings, and how far back the listing has come.
+    private var inboxHasMore = true, listedBackTo = Int64.max
     /// New mail that is too old to announce by itself.
     private var missed: [Message] = []
     /// Gmail units asked for in the last minute, whether or not the answer was good.
@@ -255,11 +255,13 @@ public actor Engine {
             page = result.nextPage
         } while page != nil
         let found = scopes, id = account
-        try await database.pool.write { db in
+        // A listing that goes on after a restart: whether the inbox is all here is not known any more.
+        wantsNewest = try await database.pool.write { db in
             for scope in found {
                 try Stream(accountId: id, streamId: scope.id, generation: "nolla", kind: scope.kind,
                            folderId: scope.folderId, low: scope.priority == "low").insert(db, onConflict: .ignore)
             }
+            return try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM stream WHERE accountId = ? AND kind = 'account' AND scanned = 0 AND scanPage IS NOT NULL)", arguments: [id])!
         }
         discovered = true
     }

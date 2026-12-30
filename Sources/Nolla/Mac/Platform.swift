@@ -33,6 +33,8 @@ enum Platform {
         KeyMonitor.windows.values.compactMap(\.window).first(where: \.isVisible)?.makeKeyAndOrderFront(nil)
     }
 
+    /// Whether the server shows notifications of its own, for mail to reply to and for login codes.
+    static let serverTells = false
     /// Work that goes on when the app is no longer in front.
     static func finish(_ work: () async -> Void) async { await work() }
 

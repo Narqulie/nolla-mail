@@ -356,10 +356,10 @@ private final class Events: @unchecked Sendable {
             path.hasSuffix("changes") ? (200, Self.noChanges) : (429, Self.throttled)
         }
         let listings = made.filter { $0.what == "enumeration" }.map(\.at)
-        // After 1, 2, 4, 8 and then 15 minutes, never longer.
-        #expect(listings.count == 7)
+        // After 1, 2, 4, 8 and then 15 minutes, never longer. The look at the inbox takes the first two turns.
+        #expect(listings.count == 5)
         #expect(zip(listings.dropFirst(), listings).map(-).max()! <= Engine.longestRest + 60)
-        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [60.0, 120, 240, 480, 900, 900]) { #expect(gap >= least) }
+        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [240.0, 480, 900, 900]) { #expect(gap >= least) }
         #expect(!made.contains { request in listings.contains { request.at > $0 && request.at < $0 + 60 } })
     }
 
@@ -562,15 +562,15 @@ private final class Events: @unchecked Sendable {
     }
 
     /// A year of mail takes hours. "Getting mail" ends when the newest mail and the inbox are here.
-    @Test(arguments: [(inbox: 0, days: 1, false), (Engine.newestLimit, 1, true), (Engine.newestLimit, 40, false)])
+    @Test(arguments: [(inbox: 0, days: 1, false), (Engine.newestLimit, 1, true), (Engine.newestLimit, 40, false), (-1, 1, true)])
     func aLongListingIsToldOfOnlyUntilTheInboxIsHere(inbox: Int, days: Int64, isSyncing: Bool) async throws {
         try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanned = 0, checkpoint = NULL") }
-        let threads = (0..<inbox).map { #"{"messages":[{"id":"i\#($0)","labelIds":["INBOX"]}]}"# }.joined(separator: ",")
+        let threads = (0..<max(0, inbox)).map { #"{"messages":[{"id":"i\#($0)","labelIds":["INBOX"]}]}"# }.joined(separator: ",")
         let events = events
         nonisolated(unsafe) var atStart = false
         let made = try await requests(minutes: 3, listing: false) { _, path in
             if path.hasSuffix("changes") { return (200, Self.noChanges) }
-            if path.hasSuffix("threads") { return (200, #"{"threads":[\#(threads)]}"#) }
+            if path.hasSuffix("threads") { return inbox < 0 ? (500, "") : (200, #"{"threads":[\#(threads)]}"#) }
             if path.hasSuffix("hydration") { return (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#) }
             if path.hasSuffix("bootstrap") {
                 atStart = events.isSyncing
@@ -591,7 +591,8 @@ private final class Events: @unchecked Sendable {
             return (200, #"{"changes":[],"requiredHydration":[],"nextPage":"p\#(pages)"}"#)
         }
         let listings = made.filter { $0.what == "enumeration" }.map(\.at)
-        #expect(listings.count == 20)
+        // Two a minute, and the look at the inbox takes the place of one.
+        #expect(listings.count == 19)
         for at in listings {
             #expect(listings.count { $0 >= at && $0 < at + 60 } * Engine.pageSize * Engine.unitsPerMessage <= Engine.unitsPerMinute)
         }

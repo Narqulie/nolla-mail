@@ -79,12 +79,8 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
             // The app sleeps again once iOS hears that it is done, so its notifications go out first.
             try? await Task.sleep(for: .milliseconds(500))
             // iOS gives half a minute in all. What is not sorted by then, the system shows.
-            await withTaskGroup { group in
-                group.addTask { await AppModel.shared.finishNotifying() }
-                group.addTask { try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
-                await group.next()
-                group.cancelAll()
-            }
+            await AppModel.shared.finishNotifying(by: end)
+            await AppModel.shared.tidyNotifications()
             done(.newData)
         }
     }
