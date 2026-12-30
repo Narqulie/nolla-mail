@@ -55,6 +55,8 @@ public actor Engine {
     private var behind: Set<String> = [], putOff: [String: Int] = [:]
     /// The newest mail is to be looked up before the engine reads through the changes since the last time.
     private var wantsNewest = false, newestRefused = false
+    /// The inbox had more than one look brings, and how far back the listing has come.
+    private var inboxHasMore = false, listedBackTo = Int64.max
     /// New mail that is too old to announce by itself.
     private var missed: [Message] = []
     /// Gmail units asked for in the last minute, whether or not the answer was good.
@@ -177,7 +179,11 @@ public actor Engine {
         let rest = secondsUntilAffordable(wantsNewest ? Self.newestUnits : Self.pageSize * Self.unitsPerMessage + 5)
         if wantsNewest, rest == 0 {
             wantsNewest = false
-            do { missed += try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit).older } catch {
+            do {
+                let inbox = try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit)
+                missed += inbox.older
+                inboxHasMore = inbox.full
+            } catch {
                 // The server also says "paused" of a message it cannot read, and that would never end. The changes bring the mail too.
                 if case MailError.paused = error { (wantsNewest, newestRefused) = (!newestRefused, true) } else { wantsNewest = error is URLError && (error as? URLError)?.code != .timedOut }
                 if wantsNewest { throw error }
@@ -190,9 +196,12 @@ public actor Engine {
             return 0
         }
         let scan = streams.first { !$0.scanned }
-        if scan != nil || !behind.isEmpty { emit(.status(account: account, .syncing)) }
+        // A year of mail takes hours of an open app. That is only worth telling until the inbox and the newest mail are here.
+        let isWaitedFor = !behind.isEmpty || wantsNewest || scan != nil
+            && (streams.allSatisfy { !$0.scanned && $0.scanPage == nil } || inboxHasMore && listedBackTo > MailDatabase.nowMs - 30 * 86_400_000)
+        if scan != nil || !behind.isEmpty { emit(.status(account: account, isWaitedFor ? .syncing : .ready)) }
         if rest > 0 {
-            resting = scan != nil || !behind.isEmpty
+            resting = isWaitedFor
             return operation.map { min(rest, max(0.1, Double($0.nextAttemptAt - MailDatabase.nowMs) / 1000)) } ?? rest
         }
         if let scan {
@@ -331,6 +340,8 @@ public actor Engine {
             stream.scanStarted = MailDatabase.nowMs
             // Changes from this moment on are read alongside the listing.
             stream.checkpoint = start.catchUpFrom?.checkpoint
+            // Mail that has been in the inbox for long would come late in the listing.
+            if stream.kind == "account" { (wantsNewest, newestRefused) = (true, false) }
         }
         let result: EnumerationResult
         do {
@@ -345,6 +356,7 @@ public actor Engine {
             if case .message(_, _, let fields) = change { return fields.receivedAtMs }
             return nil
         }.min()
+        listedBackTo = oldest ?? listedBackTo
         let cutoff = MailDatabase.nowMs - Self.offlineDays * 86_400_000
         // Without a position from the start, only the last page tells where to go on from.
         let farEnough = stream.checkpoint != nil && (oldest ?? .max) < cutoff

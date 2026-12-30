@@ -561,6 +561,28 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT syncedAt FROM message") } == 1)
     }
 
+    /// A year of mail takes hours. "Getting mail" ends when the newest mail and the inbox are here.
+    @Test(arguments: [(inbox: 0, days: 1, false), (Engine.newestLimit, 1, true), (Engine.newestLimit, 40, false)])
+    func aLongListingIsToldOfOnlyUntilTheInboxIsHere(inbox: Int, days: Int64, isSyncing: Bool) async throws {
+        try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanned = 0, checkpoint = NULL") }
+        let threads = (0..<inbox).map { #"{"messages":[{"id":"i\#($0)","labelIds":["INBOX"]}]}"# }.joined(separator: ",")
+        let events = events
+        nonisolated(unsafe) var atStart = false
+        let made = try await requests(minutes: 3, listing: false) { _, path in
+            if path.hasSuffix("changes") { return (200, Self.noChanges) }
+            if path.hasSuffix("threads") { return (200, #"{"threads":[\#(threads)]}"#) }
+            if path.hasSuffix("hydration") { return (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#) }
+            if path.hasSuffix("bootstrap") {
+                atStart = events.isSyncing
+                return (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":{"streamId":"s","generation":"nolla","checkpoint":"c"}}"#)
+            }
+            let old = MailDatabase.nowMs - days * 86_400_000
+            return (200, #"{"changes":[{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"m"},"fields":{"receivedAtMs":\#(old),"read":true,"roles":[]}}],"requiredHydration":[],"nextPage":"p\#(UUID().uuidString)"}"#)
+        }
+        #expect(atStart && events.isSyncing == isSyncing)
+        #expect(made.count { $0.what == "threads" } == 1 && made.count { $0.what == "enumeration" } > 2, "\(made)")
+    }
+
     @Test func aLongListingStaysWithinItsShare() async throws {
         nonisolated(unsafe) var pages = 0
         let made = try await requests(minutes: 10) { _, path in
