@@ -35,7 +35,7 @@ public actor Engine {
     /// One search fits in the minute: 40 units to find a conversation and 60 to read its newest message.
     static let searchLimit = 14
     /// What fits in the minute beside the first page of changes.
-    static let newestLimit = 8
+    static let newestLimit = 8, newestUnits = 10 + newestLimit * (40 + unitsPerMessage)
     static let shortestRest: Double = 60, longestRest: Double = 900
     /// A change that keeps failing is given up after this many tries, about an hour and a half.
     static let maxAttempts = 12
@@ -51,6 +51,8 @@ public actor Engine {
     private var nextCheck: [String: Date] = [:]
     /// Streams with more pages to read, and how often in a row each was put off.
     private var behind: Set<String> = [], putOff: [String: Int] = [:]
+    /// The newest mail is to be looked up before the engine reads through the changes since the last time.
+    private var wantsNewest = false
     /// Gmail units asked for in the last minute, whether or not the answer was good.
     private var spent: [(at: Date, units: Int)] = []
     /// Nothing is read from the mailbox before this, and how often in a row that was needed.
@@ -168,7 +170,16 @@ public actor Engine {
         let streams = try await database.pool.read { db in
             try Stream.fetchAll(db, sql: "SELECT * FROM stream WHERE accountId = ? ORDER BY low, rowid", arguments: [id])
         }
-        let rest = secondsUntilAffordable(Self.pageSize * Self.unitsPerMessage + 5)
+        let rest = secondsUntilAffordable(wantsNewest ? Self.newestUnits : Self.pageSize * Self.unitsPerMessage + 5)
+        if wantsNewest, rest == 0 {
+            wantsNewest = false
+            do { _ = try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit) } catch {
+                if case MailError.paused = error { wantsNewest = true } else { wantsNewest = error is URLError }
+                // Any other error would come again, and the changes bring the mail too.
+                if wantsNewest { throw error }
+            }
+            return 0
+        }
         // New mail first, so it shows up during a long first listing.
         if let due = streams.first(where: { $0.checkpoint != nil && (nextCheck[$0.streamId] ?? .distantPast) <= now() && (rest == 0 || !behind.contains($0.streamId)) }) {
             try await check(due)
@@ -261,14 +272,13 @@ public actor Engine {
             }
             putOff[stream.streamId] = nil
             spent.append((now(), (page.changes.count + page.requiredHydration.count) * Self.unitsPerMessage))
-            let fallsBehind = !page.roundComplete && behind.insert(stream.streamId).inserted
+            // Changes come oldest first. After a night there are many, and the newest mail would come last.
+            if !page.roundComplete, behind.insert(stream.streamId).inserted { wantsNewest = stream.kind == "account" }
             if page.roundComplete {
                 behind.remove(stream.streamId)
                 nextCheck[stream.streamId] = now() + (stream.low ? Self.lowPrioritySeconds : Self.checkSeconds)
             }
             announce(new)
-            // Changes come oldest first. After a night there are many, and the newest mail would come last.
-            if fallsBehind, stream.kind == "account" { _ = try? await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit) }
         case "reset_required": try await restart(stream)
         case "blocked_auth": throw MailError.reconnectAccount
         case "paused" where result.reason == "throttled":
@@ -463,7 +473,7 @@ public actor Engine {
             wanted = found.threads.compactMap { thread in (thread.messages.last { $0.labelIds?.contains("INBOX") == true } ?? thread.messages.last)?.id }
             full = found.threads.count >= limit
         } else {
-            guard let predicate = query.structured else { return ([], false) }
+            guard let predicate = query.structured else { throw MailError.unsupported }
             do {
                 let result: SearchResult = try await mail("search", units: 0, [
                     "session": session, "predicate": predicate, "page": NSNull(), "pageSize": 50,

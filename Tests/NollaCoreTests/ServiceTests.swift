@@ -80,6 +80,12 @@ import Testing
         #expect(await service.search(["a": SearchQuery("x"), "b": SearchQuery("x")], accounts: accounts).complete)
     }
 
+    /// Outlook's search on the server knows no people. Mail on this device is then all there is.
+    @Test func aSearchThatOutlookCannotRunIsNotCalledComplete() async throws {
+        let accounts = [Account(id: "a", email: "a", provider: "microsoft", disconnected: false)]
+        #expect(await !(try service { _, _ in (200, "{}") }).search(["a": SearchQuery("to:me")], accounts: accounts).complete)
+    }
+
     @Test(arguments: [200, 429]) func aSearchSaysWhetherTheServerTookPart(status: Int) async throws {
         let accounts = [Account(id: "a", email: "a", provider: "google", disconnected: false)]
         let result = try await service { _, _ in (status, status == 200 ? #"{"threads":[]}"# : "{}") }.search(["a": SearchQuery("x")], accounts: accounts)

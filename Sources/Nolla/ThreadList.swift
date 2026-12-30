@@ -69,7 +69,7 @@ struct ThreadList: View {
                     }.font(.callout).padding(.horizontal, 16).padding(.vertical, 6)
                 }
                 if model.searchFellShort {
-                    Label("The server could not search now. Only mail on this \(Platform.device) is shown.", systemImage: "exclamationmark.triangle")
+                    Label("The server did not search for this. Only mail on this \(Platform.device) is shown.", systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.secondary).lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
                 }

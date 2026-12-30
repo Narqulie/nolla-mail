@@ -406,6 +406,19 @@ private final class Events: @unchecked Sendable {
         for minute in 0..<3 { #expect(made.filter { Int($0.at / 60) == minute && $0.what == "changes" }.count <= 2) }
     }
 
+    /// The look at the newest mail keeps to the share too, and is not given up because Gmail was busy.
+    @Test func theLookAtTheNewestMailWaitsForItsTurn() async throws {
+        let host = host, older = (0..<Engine.pageSize).map { #"{"kind":"message_deleted","key":{"accountId":"a","messageId":"\#($0)"}}"# }.joined(separator: ",")
+        let made = try await requests(minutes: 4, listing: false) { _, path in
+            path.hasSuffix("changes") ? (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(older)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":false"#))
+                : StubServer.requests(host).count { $0.hasSuffix("threads") } == 1 ? (429, Self.throttled) : (200, #"{"threads":[]}"#)
+        }
+        let looks = made.filter { $0.what == "threads" }.map(\.at)
+        #expect(looks.count == 2 && looks[1] - looks[0] >= 60)
+        // No page of changes goes before it.
+        #expect(made.filter { $0.what == "changes" && $0.at < looks.last ?? 0 }.count == 1)
+    }
+
     @Test func throttledChangesRestLongerEachTime() async throws {
         let made = try await requests(minutes: 14, listing: false) { _, _ in (200, #"{"status":"paused","reason":"throttled","retryAfterMs":1000}"#) }
         #expect(made.filter { $0.what == "changes" }.map { ($0.at / 60).rounded() } == [0, 1, 3, 7])
