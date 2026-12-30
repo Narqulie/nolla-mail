@@ -55,7 +55,7 @@ private struct NotificationLevels: View {
             }
             Section {
                 ForEach(app.notifyChoices.senders.keys.sorted(), id: \.self) { sender in
-                    HStack {
+                    HStack(spacing: 14) {
                         LevelPicker(title: sender, level: Binding { app.notifyChoices.senders[sender] ?? .notify } set: { app.notifyChoices.senders[sender] = $0 })
                         Button("Remove \(sender)", systemImage: "minus.circle") { app.notifyChoices.senders[sender] = nil }.labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
@@ -69,12 +69,7 @@ private struct NotificationLevels: View {
         }
         .formStyle(.grouped).navigationTitle("Which Mail")
         #if os(macOS)
-        .safeAreaBar(edge: .bottom) {
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).sheetTint()
-            }.padding(14)
-        }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.sheetTint() } }
         .frame(width: 460, height: 620)
         #endif
         .task {
