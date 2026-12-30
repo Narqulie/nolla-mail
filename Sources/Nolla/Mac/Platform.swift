@@ -33,6 +33,9 @@ enum Platform {
         KeyMonitor.windows.values.compactMap(\.window).first(where: \.isVisible)?.makeKeyAndOrderFront(nil)
     }
 
+    /// Work that goes on when the app is no longer in front.
+    static func finish(_ work: () async -> Void) async { await work() }
+
     static func connected(_ service: MailService, folder: URL) {}
     static func leaving(_ service: MailService) async {}
 

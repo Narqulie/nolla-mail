@@ -481,7 +481,7 @@ final class AppModel {
                 }
             }
             // Once the system has shown them, telling again would be too much.
-            await service.sort(unsorted, until: end - 1, decide: decide) { await self.tell($0, $1) }
+            await Platform.finish { await service.sort(unsorted, until: end - 1, decide: decide) { await self.tell($0, $1) } }
             sortings[id] = nil
         }
     }

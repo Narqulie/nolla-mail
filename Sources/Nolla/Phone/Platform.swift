@@ -25,6 +25,18 @@ enum Platform {
     /// Whether a sheet or a question is in front of the app.
     static var showsSheet: Bool { window?.rootViewController?.presentedViewController != nil }
 
+    /// Work that goes on when the app is no longer in front. iOS gives it up to half a minute before the app sleeps.
+    static func finish(_ work: () async -> Void) async {
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = UIApplication.shared.beginBackgroundTask { end() }
+        await work()
+        end()
+    }
+
     static func connected(_ service: MailService, folder: URL) {
         // The server has the mail, so it need not go into a backup of the iPhone.
         var folder = folder, values = URLResourceValues()
