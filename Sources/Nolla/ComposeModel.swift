@@ -75,6 +75,7 @@ final class ComposeModel {
     private(set) var accountId = ""
     private(set) var aliases: [SendAs] = []
     private(set) var signatures: [Signature] = []
+    private(set) var signatureChoice = SignatureChoice()
     private(set) var snippets: [Snippet] = []
     private(set) var alias: SendAs?
     var sendAt: Date?
@@ -262,7 +263,9 @@ final class ComposeModel {
             identity = asked.known
             if asked.problem == nil { try? await service.database.setIdentity(asked.known, account: account) }
         }
+        let choice = (try? await service.database.signatureChoice(account: account)) ?? SignatureChoice()
         guard account == accountId else { return }
+        signatureChoice = choice
         aliases = identity?.addresses ?? []
         (standardSignature, signatures, snippets) = (identity?.signature ?? "", identity?.signatures ?? [], identity?.snippets ?? [])
         let addressed = Set(recipients.map { Address($0).email.lowercased() }).subtracting([""])
@@ -271,9 +274,16 @@ final class ComposeModel {
         if request.kind != .draft { useSignature() }
     }
 
-    /// An alias can have a signature of its own in Gmail.
+    /// What the user chose for the mailbox. With the server's, an alias can have a signature of its own in Gmail.
     private func useSignature() {
-        signature = alias.flatMap { $0.isDefault ? nil : $0.signature } ?? standardSignature
+        // A draft that was opened tells that it answers only by its quote.
+        let answers = [.reply, .replyAll, .forward].contains(request.kind) || !quote.isEmpty
+        guard signatureChoice.onReplies || !answers else { return signature = "" }
+        signature = switch signatureChoice.source {
+        case .server: alias.flatMap { $0.isDefault ? nil : $0.signature } ?? standardSignature
+        case .own: signatureChoice.own
+        case .none: ""
+        }
     }
 
     private func open(draft message: Message, _ service: MailService) async throws {
@@ -288,7 +298,7 @@ final class ComposeModel {
         let listed = try await service.draftFiles(draft.draftId, account: accountId)
         await loadIdentity(preferring: [draft.from])
         // A signature stands apart from the text, since the editor keeps only simple styles. A line break follows it before a quote.
-        let known = ([standardSignature] + signatures.map(\.signatureHtml) + aliases.compactMap(\.signature)).filter { !$0.isEmpty }
+        let known = ([standardSignature, signatureChoice.own] + signatures.map(\.signatureHtml) + aliases.compactMap(\.signature)).filter { !$0.isEmpty }
         var written = parts.written
         if let found = known.first(where: { written.hasSuffix("<br>\($0)") || written.hasSuffix("<br>\($0)<br>") }), let start = written.range(of: "<br>\(found)", options: .backwards) {
             signature = found

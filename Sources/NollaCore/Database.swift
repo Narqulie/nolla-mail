@@ -188,6 +188,9 @@ public final class MailDatabase: Sendable {
                 INSERT INTO toIndex SELECT messagePk FROM body WHERE html IS NOT NULL AND text IS NULL;
                 """)
         }
+        migrator.registerMigration("v6") { db in
+            try db.execute(sql: "ALTER TABLE account ADD COLUMN signatureChoice TEXT")
+        }
         return migrator
     }
 
@@ -340,6 +343,21 @@ public final class MailDatabase: Sendable {
     /// Who the user can write as, as the server last said.
     public func identity(account: String) async throws -> Identity? {
         try await pool.read { try String.fetchOne($0, sql: "SELECT identity FROM account WHERE id = ?", arguments: [account]) }.map { try Self.decode($0) }
+    }
+
+    public func setSignatureChoice(_ choice: SignatureChoice, account: String) async throws {
+        try await set("signatureChoice", try Self.encode(choice), account: account)
+    }
+
+    public func signatureChoice(account: String) async throws -> SignatureChoice {
+        try await pool.read { try String.fetchOne($0, sql: "SELECT signatureChoice FROM account WHERE id = ?", arguments: [account]) }
+            .map { try Self.decode($0) } ?? SignatureChoice()
+    }
+
+    /// How many mailboxes have a signature that only this device has.
+    public func writtenSignatures() async throws -> Int {
+        try await pool.read { try String.fetchAll($0, sql: "SELECT signatureChoice FROM account WHERE signatureChoice IS NOT NULL") }
+            .filter { try !Self.decode($0, as: SignatureChoice.self).own.isEmpty }.count
     }
 
     /// Mail from one sender that is still in the inbox.

@@ -65,9 +65,13 @@ struct ComposeFields: View {
 /// What stands under the text: files, the signature and the quoted message.
 struct ComposeExtras: View {
     @Bindable var model: ComposeModel
-    @State private var showBelow = false
-    @State private var belowHeight: CGFloat = 60
-    @State private var doubt: LinkDoubt?
+    @State private var showQuote = false
+    #if os(macOS)
+    private static let signatureHeight: CGFloat = 140
+    #else
+    // The keyboard leaves little room for the text above it.
+    private static let signatureHeight: CGFloat = 90
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -88,40 +92,63 @@ struct ComposeExtras: View {
                     }
                 }
             }
-            if !(model.signature + model.quote).isEmpty || model.signatures.count > 1 {
+            if !model.signature.isEmpty { MailFragment(html: model.signature, maxHeight: Self.signatureHeight) }
+            if !model.quote.isEmpty || offersSignatures {
                 HStack {
-                    Button(showBelow ? "Hide Signature and Quote" : "Show Signature and Quote", systemImage: "ellipsis") { showBelow.toggle() }
-                        .labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
-                        .help("Signature and quoted message")
+                    if !model.quote.isEmpty {
+                        Button(showQuote ? "Hide Quote" : "Show Quote", systemImage: "ellipsis") { showQuote.toggle() }
+                            .labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .help("Quoted message")
+                    }
                     signatureMenu
                 }.controlSize(.small)
-                if showBelow {
-                    ScrollView {
-                        MailWebView(html: HTML.document(html: model.signature + model.quote, text: nil, remoteContent: false, showQuote: true),
-                                    height: $belowHeight, inline: { _ in nil }, open: follow).frame(height: belowHeight)
-                            .modifier(LinkQuestion(doubt: $doubt))
-                    }.frame(maxHeight: 200)
-                }
+                if showQuote, !model.quote.isEmpty { MailFragment(html: model.quote, maxHeight: 200) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.bottom, 14)
     }
 
+    /// The signature written on this device, when the server's list does not have the same one.
+    private var ownSignature: String? {
+        let own = model.signatureChoice.own
+        return own.isEmpty || model.signatures.contains { $0.signatureHtml == own } ? nil : own
+    }
+
+    // One of its own is reason enough: with replies off, this is how a reply gets it.
+    private var offersSignatures: Bool { model.signatures.count > 1 || ownSignature != nil }
+
+    @ViewBuilder private var signatureMenu: some View {
+        if offersSignatures {
+            Picker("Signature", selection: $model.signature) {
+                Text("No Signature").tag("")
+                ForEach(model.signatures) { Text($0.name).tag($0.signatureHtml) }
+                if let ownSignature { Text("On This \(Platform.device)").tag(ownSignature) }
+                if !model.signature.isEmpty, model.signature != ownSignature, !model.signatures.contains(where: { $0.signatureHtml == model.signature }) { Text("Standard").tag(model.signature) }
+            }.fixedSize()
+        }
+    }
+}
+
+/// A signature or a quote beside an editor, as the reader shows mail. It takes no more height than it needs.
+struct MailFragment: View {
+    let html: String
+    let maxHeight: CGFloat
+    @State private var height: CGFloat = 40
+    @State private var doubt: LinkDoubt?
+
+    var body: some View {
+        ScrollView {
+            MailWebView(html: HTML.document(html: html, text: nil, remoteContent: false, showQuote: true),
+                        height: $height, inline: { _ in nil }, open: follow).frame(height: height)
+                .modifier(LinkQuestion(doubt: $doubt))
+        }.frame(height: min(height, maxHeight))
+    }
+
     private func follow(_ url: URL, text: String?) {
         guard url.scheme?.lowercased() != "mailto" else { return }
         doubt = LinkDoubt(url, text: text)
         if doubt == nil { Platform.open(url) }
-    }
-
-    @ViewBuilder private var signatureMenu: some View {
-        if model.signatures.count > 1 {
-            Picker("Signature", selection: $model.signature) {
-                Text("No Signature").tag("")
-                ForEach(model.signatures) { Text($0.name).tag($0.signatureHtml) }
-                if !model.signature.isEmpty, !model.signatures.contains(where: { $0.signatureHtml == model.signature }) { Text("Standard").tag(model.signature) }
-            }.fixedSize()
-        }
     }
 }
 

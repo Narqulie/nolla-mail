@@ -80,6 +80,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            if let database = app.service?.database, !app.accounts.isEmpty { SignatureSettings(database: database) }
             AppearanceSettings()
             Section("Notifications") { Toggle("Notify about new mail", isOn: $notifications) }
             #if os(macOS)

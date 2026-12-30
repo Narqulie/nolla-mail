@@ -19,6 +19,16 @@ public struct SendAs: Codable, Hashable, Sendable {
     }
 }
 
+/// What one mailbox signs with. The server cannot save it, so it stays on this device.
+public struct SignatureChoice: Codable, Sendable, Equatable {
+    public enum Source: String, Codable, Sendable { case server, own, none }
+    public var source = Source.server
+    /// The signature written here, as HTML.
+    public var own = ""
+    public var onReplies = true
+    public init() {}
+}
+
 /// A text the user has saved in Inbox Zero, to put into messages.
 public struct Snippet: Codable, Hashable, Sendable, Identifiable {
     public var id, shortcut, content: String

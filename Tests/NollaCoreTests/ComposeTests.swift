@@ -663,6 +663,88 @@ private final class DraftServer: @unchecked Sendable {
         #expect(try await db.nextOperation(account: "b") != nil)
     }
 
+    // MARK: Signatures
+
+    private static func choice(_ source: SignatureChoice.Source, own: String = "<div>Own</div>", onReplies: Bool = true) -> SignatureChoice {
+        var choice = SignatureChoice()
+        (choice.source, choice.own, choice.onReplies) = (source, own, onReplies)
+        return choice
+    }
+
+    private nonisolated static let signing: StubServer.Answer = { _, path in
+        path.hasSuffix("signature") ? (200, #"{"signatureHtml":"<p>Server</p>"}"#)
+            : path.hasSuffix("send-as") ? (200, #"{"addresses":[{"email":"\#(at("main"))","isDefault":true,"signature":"<p>Main</p>"},{"email":"\#(at("alias"))","isDefault":false,"signature":"<p>Alias</p>"}]}"#) : (404, "{}")
+    }
+
+    @Test func aSignatureChoiceStaysWithItsMailboxUntilSignOut() async throws {
+        #expect(try await db.signatureChoice(account: "a") == SignatureChoice())
+        let chosen = Self.choice(.own, onReplies: false)
+        try await db.setSignatureChoice(chosen, account: "a")
+        try await db.setAccounts([Account(id: "a", email: at("new"), provider: "google", disconnected: false)])
+        let app = try await app { _, _ in nil }
+        #expect(await app.lossAtSignOut() == " You would lose 1 signature written on this Mac.")
+        await app.signOut(erase: false)
+        #expect(try await db.signatureChoice(account: "a") == chosen)
+        try await db.eraseAll()
+        #expect(try await db.signatureChoice(account: "a") == SignatureChoice())
+    }
+
+    /// The server's signature is one per address. One written here, or none, is for the whole mailbox.
+    @Test(arguments: [(SignatureChoice.Source.server, "<p>Server</p>", "<p>Alias</p>"), (.own, "<div>Own</div>", "<div>Own</div>"), (.none, "", "")])
+    func aMessageIsSignedAsChosen(source: SignatureChoice.Source, main: String, alias: String) async throws {
+        try await db.setSignatureChoice(Self.choice(source), account: "a")
+        let model = await written(try await app(Self.signing))
+        #expect(model.signature == main)
+        model.sender = .init(accountId: "a", email: at("alias"))
+        #expect(model.signature == alias)
+    }
+
+    @Test(arguments: [ComposeRequest.Kind.reply, .replyAll, .forward]) func repliesCanGoWithoutASignature(kind: ComposeRequest.Kind) async throws {
+        try await db.setSignatureChoice(Self.choice(.own, onReplies: false), account: "a")
+        let app = try await app(Self.signing), mail = try await message(from: at("friend"), draft: false)
+        _ = try await db.pool.write { [db] in try db.apply([], bodies: [BodyObservation(key: .init(accountId: "a", messageId: "m"), text: "Stored")], account: "a", in: $0) }
+        let model = ComposeModel(app: app)
+        await model.open(ComposeRequest(kind: kind, message: mail))
+        #expect(model.ready && model.signature.isEmpty)
+        model.sender = .init(accountId: "a", email: at("alias"))
+        #expect(model.signature.isEmpty)
+        #expect(await written(app).signature == "<div>Own</div>")
+    }
+
+    @Test func fromAnotherMailboxSignsAsThatOneDoes() async throws {
+        let app = try await twoAccounts(Self.signing)
+        try await db.setSignatureChoice(Self.choice(.own, own: "<div>A</div>"), account: "a")
+        try await db.setSignatureChoice(Self.choice(.own, own: "<div>B</div>"), account: "b")
+        let model = await written(app)
+        #expect(model.signature == "<div>A</div>")
+        model.sender = .init(accountId: "b", email: at("b"))
+        for _ in 0..<100 where model.signature != "<div>B</div>" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.signature == "<div>B</div>" && model.signatureChoice.own == "<div>B</div>")
+    }
+
+    /// Also after the mailbox has gone back to the server's signature. A draft that answers says so only by its quote.
+    @Test(arguments: [SignatureChoice.Source.own, .server], ["", #"<br><div class=\"gmail_quote\">Older</div>"#])
+    func aReopenedDraftKeepsTheOwnSignature(source: SignatureChoice.Source, quote: String) async throws {
+        let own = "<div>--</div><div><br></div><div><b>Ada</b></div>"
+        try await db.setSignatureChoice(Self.choice(source, own: own, onReplies: false), account: "a")
+        let model = ComposeModel(app: try await app { method, path in
+            path.hasSuffix("drafts") ? (200, #"{"draftId":"d1","from":"","to":"","cc":"","bcc":"","subject":"S","html":"<div>Hello</div><br>\#(own)\#(quote)","attachments":[]}"#)
+                : path.hasSuffix("attachments") ? (200, #"{"attachments":[]}"#) : Self.signing(method, path)
+        })
+        await model.open(ComposeRequest(kind: .draft, message: try await message()))
+        #expect(model.text.string == "Hello" && model.signature == own)
+        model.sender = .init(accountId: "a", email: at("alias"))
+        #expect(model.signature.isEmpty == !quote.isEmpty)
+    }
+
+    @Test func aKeptMessageKeepsTheSignatureItHad() async throws {
+        try await db.setSignatureChoice(Self.choice(.own, own: "<div>Before</div>"), account: "a")
+        let app = try await app(Self.signing)
+        await written(app).keep()
+        try await db.setSignatureChoice(Self.choice(.own, own: "<div>After</div>"), account: "a")
+        #expect(try await reopened(app).signature == "<div>Before</div>")
+    }
+
     // MARK: Files of a message
 
     private func open(_ app: AppModel) async throws -> ComposeModel {

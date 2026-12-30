@@ -12,6 +12,8 @@ struct RichTextEditor: UIViewRepresentable {
     let addImage: (Data, _ name: String, _ type: String) -> String?
     /// Puts the cursor in the text when the message opens.
     let focus: Bool
+    /// What VoiceOver calls the text.
+    var label = "Message"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -26,7 +28,7 @@ struct RichTextEditor: UIViewRepresentable {
         view.typingAttributes = RichText.base
         view.attributedText = text
         view.selectedRange = NSRange(location: 0, length: 0)
-        view.accessibilityLabel = "Message"
+        view.accessibilityLabel = label
         editor.view = view
         if focus {
             Task {

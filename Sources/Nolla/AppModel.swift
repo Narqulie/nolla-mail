@@ -166,11 +166,13 @@ final class AppModel {
     func lossAtSignOut() async -> String {
         guard let waiting = try? await service?.database.waiting() else { return " Nolla could not check whether mail is still waiting to be sent." }
         let changes = waiting.changes - waiting.messages, unsent = waiting.messages + leftBehind.count
+        let signatures = (try? await service?.database.writtenSignatures()) ?? 0
         let parts = [(unsent, unsent == 1 ? "1 message that is not sent" : "\(unsent) messages that are not sent"),
-                     (changes, changes == 1 ? "1 change the server does not have yet" : "\(changes) changes the server does not have yet")]
+                     (changes, changes == 1 ? "1 change the server does not have yet" : "\(changes) changes the server does not have yet"),
+                     (signatures, signatures == 1 ? "1 signature written on this \(Platform.device)" : "\(signatures) signatures written on this \(Platform.device)")]
             .filter { $0.0 > 0 }.map(\.1)
         let open = composing.filter(\.hasContent).count
-        return (parts.isEmpty ? "" : " You would lose \(parts.joined(separator: " and ")).")
+        return (parts.isEmpty ? "" : " You would lose \(parts.formatted(.list(type: .and).locale(Locale(identifier: "en")))).")
             + (open == 0 ? "" : open == 1 ? " A message is open. What is not in Drafts yet is erased with it." : " \(open) messages are open. What is not in Drafts yet is erased with them.")
     }
 
