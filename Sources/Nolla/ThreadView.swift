@@ -92,8 +92,7 @@ struct MessageView: View {
     @State private var showDetails = false
     @State private var showSender = false
     @State private var showRules = false
-    /// A link whose text names another site than the one it goes to.
-    @State private var doubt: (url: URL, named: String)?
+    @State private var doubt: LinkDoubt?
 
     @State private var pages = Pages()
 
@@ -226,10 +225,7 @@ struct MessageView: View {
             MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, hover: { model.hoveredLink = $0 }, open: follow)
             .frame(height: height)
             .clipShape(.rect(cornerRadius: 10))
-            .alert("This Link Goes Elsewhere", isPresented: Binding { doubt != nil } set: { if !$0 { doubt = nil } }, presenting: doubt) { doubt in
-                Button("Open \(doubt.url.host(percentEncoded: false) ?? "Link")") { Platform.open(doubt.url) }
-                Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
-            } message: { doubt in Text("The text says \(doubt.named), but the link goes to \(doubt.url.host(percentEncoded: false) ?? doubt.url.absoluteString).") }
+            .modifier(LinkQuestion(doubt: $doubt))
             if translation == nil, !isFirst, page.hasQuote {
                 Button(showQuote ? "Hide Quoted Text" : "Show Quoted Text", systemImage: "ellipsis") { showQuote.toggle() }
                     .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule)
@@ -251,9 +247,10 @@ struct MessageView: View {
         } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60) }
     }
 
-    private func follow(_ url: URL, text: String) {
+    private func follow(_ url: URL, text: String?) {
         if url.scheme?.lowercased() == "mailto" { return app.openComposer(ComposeRequest(accountId: message.accountId, mailto: url)) }
-        if let named = HTML.otherSite(namedIn: text, than: url) { doubt = (url, named) } else { Platform.open(url) }
+        doubt = LinkDoubt(url, text: text)
+        if doubt == nil { Platform.open(url) }
     }
 
     private func load() async {
@@ -274,6 +271,31 @@ struct MessageView: View {
         guard let file = body.attachments.first(where: { $0.contentId == contentId }),
               let data = try? await app.service?.attachment(file, of: message) else { return nil }
         return (data, file.mimeType)
+    }
+}
+
+/// A link whose text names another site than the one it goes to, or whose text could not be read.
+struct LinkDoubt {
+    let url: URL, named: String?
+    init?(_ url: URL, text: String?) {
+        self.url = url
+        named = text.flatMap { HTML.otherSite(namedIn: $0, than: url) }
+        if text != nil, named == nil { return nil }
+    }
+    var target: String { url.host(percentEncoded: false) ?? url.absoluteString }
+}
+
+/// Asks before such a link is opened.
+struct LinkQuestion: ViewModifier {
+    @Binding var doubt: LinkDoubt?
+
+    func body(content: Content) -> some View {
+        content.alert(doubt?.named == nil ? "Open This Link?" : "This Link Goes Elsewhere", isPresented: Binding { doubt != nil } set: { if !$0 { doubt = nil } }, presenting: doubt) { doubt in
+            Button("Open \(doubt.target)") { Platform.open(doubt.url) }
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(Platform.device == "Mac" ? .defaultAction : .cancelAction)
+        } message: { doubt in
+            Text(doubt.named.map { "The text says \($0), but the link goes to \(doubt.target)." } ?? "The link goes to \(doubt.target). Nolla could not read its text.")
+        }
     }
 }
 

@@ -420,10 +420,22 @@ private final class Events: @unchecked Sendable {
         #expect(made.filter { $0.what == "changes" && $0.at < looks.last ?? 0 }.count == 1)
     }
 
+    /// The server says "try later" of any error it does not know, such as one message it cannot read.
+    @Test(arguments: ["throttled", "unavailable"]) func aLookThatNeverWorksDoesNotHoldUpTheChanges(code: String) async throws {
+        let older = (0..<Engine.pageSize).map { #"{"kind":"message_deleted","key":{"accountId":"a","messageId":"\#($0)"}}"# }.joined(separator: ",")
+        let made = try await requests(minutes: 10, listing: false) { _, path in
+            path.hasSuffix("changes") ? (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(older)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":false"#))
+                : (429, Self.throttled.replacing("throttled", with: code))
+        }
+        #expect(made.count { $0.what == "threads" } == 2 && made.count { $0.what == "changes" } > 5, "\(made)")
+    }
+
     /// Mail of the night is told of once, when all of it is here, and mail that was found by a search is not told of at all.
     @Test func mailOfTheNightIsToldOfOnce() async throws {
-        @Sendable func patch(_ id: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":1000,"read":false,"roles":["inbox"]}}"# }
+        @Sendable func patch(_ id: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(id == "m2" ? 999 : 1000),"read":false,"roles":["inbox"]}}"# }
         let host = host
+        // Mail from before the listing is not news, however new it is to this device.
+        try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanStarted = 1000") }
         _ = try await requests(minutes: 4, listing: false) { _, path in
             guard path.hasSuffix("changes") else {
                 return path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"newest"}]}]}"#) : (200, #"{"changes":[\#(patch("newest"))],"bodies":[],"unresolved":[]}"#)
@@ -431,7 +443,7 @@ private final class Events: @unchecked Sendable {
             let page = StubServer.requests(host).count { $0.hasSuffix("changes") }
             return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(page < 4 ? patch("m\(page)") : "")]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":\#(page >= 3)"#))
         }
-        #expect(events.missed.map { $0.sorted() } == [["m1", "m2", "m3", "newest"]])
+        #expect(events.missed.map { $0.sorted() } == [["m1", "m3", "newest"]])
         #expect(events.new.isEmpty)
         #expect(try await db.unread(among: ["m1", "newest", "gone"], account: "a").map(\.id).sorted() == ["m1", "newest"])
     }

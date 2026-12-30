@@ -54,7 +54,7 @@ public actor Engine {
     /// Streams with more pages to read, and how often in a row each was put off.
     private var behind: Set<String> = [], putOff: [String: Int] = [:]
     /// The newest mail is to be looked up before the engine reads through the changes since the last time.
-    private var wantsNewest = false
+    private var wantsNewest = false, newestRefused = false
     /// New mail that is too old to announce by itself.
     private var missed: [Message] = []
     /// Gmail units asked for in the last minute, whether or not the answer was good.
@@ -178,8 +178,8 @@ public actor Engine {
         if wantsNewest, rest == 0 {
             wantsNewest = false
             do { missed += try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit).older } catch {
-                if case MailError.paused = error { wantsNewest = true } else { wantsNewest = error is URLError }
-                // Any other error would come again, and the changes bring the mail too.
+                // The server also says "paused" of a message it cannot read, and that would never end. The changes bring the mail too.
+                if case MailError.paused = error { (wantsNewest, newestRefused) = (!newestRefused, true) } else { wantsNewest = error is URLError && (error as? URLError)?.code != .timedOut }
                 if wantsNewest { throw error }
             }
             return 0
@@ -277,14 +277,16 @@ public actor Engine {
             putOff[stream.streamId] = nil
             spent.append((now(), (page.changes.count + page.requiredHydration.count) * Self.unitsPerMessage))
             // Changes come oldest first. After a night there are many, and the newest mail would come last.
-            if !page.roundComplete, behind.insert(stream.streamId).inserted { wantsNewest = stream.kind == "account" }
+            if !page.roundComplete, behind.insert(stream.streamId).inserted { (wantsNewest, newestRefused) = (stream.kind == "account", false) }
             if page.roundComplete {
                 behind.remove(stream.streamId)
                 nextCheck[stream.streamId] = now() + (stream.low ? Self.lowPrioritySeconds : Self.checkSeconds)
             }
             missed += announce(new)
-            if behind.isEmpty, !missed.isEmpty {
-                emit(.missedMail(missed))
+            if behind.isEmpty {
+                // Older mail can be new to this device too: the first listing has not come to it, or it was too old to keep.
+                let came = missed.filter { $0.receivedAt >= stream.scanStarted }
+                if !came.isEmpty { emit(.missedMail(came)) }
                 missed = []
             }
         case "reset_required": try await restart(stream)
@@ -484,14 +486,12 @@ public actor Engine {
             full = found.threads.count >= limit
         } else {
             guard let predicate = query.structured else { throw MailError.unsupported }
-            do {
-                let result: SearchResult = try await mail("search", units: 0, [
-                    "session": session, "predicate": predicate, "page": NSNull(), "pageSize": 50,
-                ])
-                ids = result.matches.map(\.messageId)
-                wanted = ids
-                full = result.nextPage != nil
-            } catch MailError.unsupported { return ([], false, []) }
+            let result: SearchResult = try await mail("search", units: 0, [
+                "session": session, "predicate": predicate, "page": NSNull(), "pageSize": 50,
+            ])
+            ids = result.matches.map(\.messageId)
+            wanted = ids
+            full = result.nextPage != nil
         }
         let id = account
         let candidates = wanted

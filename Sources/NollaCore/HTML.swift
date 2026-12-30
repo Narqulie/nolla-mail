@@ -105,6 +105,8 @@ public enum HTML {
 
     /// The site that the text of a link names, when the link goes to another one. Text that is no address says nothing.
     public static func otherSite(namedIn text: String, than url: URL) -> String? {
+        // Characters nobody sees could keep an address from being taken for one.
+        let text = String(String.UnicodeScalarView(text.unicodeScalars.filter { !unseen.contains($0.value) }))
         guard let target = site(of: url),
               let match = text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /(?i)(https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,})(?::\d+)?(?:[\/?#]\S*)?/) else { return nil }
         let host = String(match.2)

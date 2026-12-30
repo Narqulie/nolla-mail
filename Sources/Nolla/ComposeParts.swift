@@ -67,6 +67,7 @@ struct ComposeExtras: View {
     @Bindable var model: ComposeModel
     @State private var showBelow = false
     @State private var belowHeight: CGFloat = 60
+    @State private var doubt: LinkDoubt?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -97,13 +98,20 @@ struct ComposeExtras: View {
                 if showBelow {
                     ScrollView {
                         MailWebView(html: HTML.document(html: model.signature + model.quote, text: nil, remoteContent: false, showQuote: true),
-                                    height: $belowHeight, inline: { _ in nil }, open: { url, _ in if url.scheme?.lowercased() != "mailto" { Platform.open(url) } }).frame(height: belowHeight)
+                                    height: $belowHeight, inline: { _ in nil }, open: follow).frame(height: belowHeight)
+                            .modifier(LinkQuestion(doubt: $doubt))
                     }.frame(maxHeight: 200)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.bottom, 14)
+    }
+
+    private func follow(_ url: URL, text: String?) {
+        guard url.scheme?.lowercased() != "mailto" else { return }
+        doubt = LinkDoubt(url, text: text)
+        if doubt == nil { Platform.open(url) }
     }
 
     @ViewBuilder private var signatureMenu: some View {

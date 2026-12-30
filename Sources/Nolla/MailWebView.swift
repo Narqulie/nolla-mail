@@ -11,40 +11,42 @@ struct MailWebView {
     let inline: (String) async -> (Data, String)?
     /// Told the address of the link under the pointer, and an empty text when there is none.
     var hover: (String) -> Void = { _ in }
-    /// Follows a link, given with its text.
-    let open: (_ url: URL, _ text: String) -> Void
+    /// Follows a link, given with its text, or nil when the page would not say what was clicked.
+    let open: (_ url: URL, _ text: String?) -> Void
 
     #if os(macOS)
     private static let fit = ""
     private static let point = """
-        let hovered = '';
+        let hovered;
         const hover = url => { if (url !== hovered) webkit.messageHandlers.page.postMessage(hovered = url); };
         addEventListener('mouseover', event => hover(String(link(event)?.href ?? '')), true);
-        document.documentElement.addEventListener('mouseleave', () => hover(''));
+        root.addEventListener('mouseleave', () => hover(''));
         """
     #else
     /// A finger does not point. It presses long, which brings up a menu.
     private static let point = ""
     /// Shrinks a page that is wider than the screen, such as a newsletter, so that all of it shows. Zooming in still works.
     private static let fit = """
-        if (innerWidth !== width) { width = innerWidth; document.body.style.zoom = ''; }
-        const wide = document.documentElement.scrollWidth;
-        if (wide > width + 1) document.body.style.zoom = Math.max(0.4, width / wide * (Number(document.body.style.zoom) || 1));
+        if (innerWidth !== width) { width = innerWidth; body.style.zoom = ''; }
+        const wide = root.scrollWidth;
+        if (wide > width + 1) body.style.zoom = Math.max(0.4, width / wide * (Number(body.style.zoom) || 1));
         """
     #endif
 
     /// Reports the height of the page and the link under the pointer, and remembers the text of the last link that was clicked.
     /// It runs in its own script world, out of reach of the mail.
     private static let measure = WKUserScript(source: """
+        // Mail can hide what "document" offers behind pictures of the same name.
+        const root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document), body = root.querySelector('body');
+        let clicked = null;
+        const link = event => event.target.closest?.('a[href], area[href]');
+        for (const type of ['click', 'auxclick']) addEventListener(type, event => { clicked = link(event)?.innerText ?? null; }, true);
+        \(point)
         let width = 0;
         new ResizeObserver(() => {
         \(fit)
-        webkit.messageHandlers.page.postMessage(Math.ceil(document.documentElement.getBoundingClientRect().height));
-        }).observe(document.documentElement);
-        let clicked = '';
-        const link = event => event.target.closest?.('a[href], area[href]');
-        for (const type of ['click', 'auxclick']) addEventListener(type, event => { clicked = link(event)?.innerText ?? ''; }, true);
-        \(point)
+        webkit.messageHandlers.page.postMessage(Math.ceil(root.getBoundingClientRect().height));
+        }).observe(root);
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
 
     private func makeView(_ coordinator: Coordinator) -> WKWebView {
@@ -142,8 +144,9 @@ struct MailWebView {
                 page.preferredContentSize = page.sizeThatFits(in: CGSize(width: 320, height: 400))
                 return page
             } actionProvider: { [parent] _ in
-                UIMenu(children: [
-                    UIAction(title: "Open Link", image: UIImage(systemName: "safari")) { _ in parent.open(url, "") },
+                // The address stands above, so there is nothing to ask.
+                let open = UIAction(title: "Open Link", image: UIImage(systemName: "safari")) { _ in parent.open(url, "") }
+                return UIMenu(children: (Self.mayOpen(url) ? [open] : []) + [
                     UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in Platform.copy(url.absoluteString) },
                 ])
             }
@@ -162,12 +165,13 @@ struct MailWebView {
         private var revived = Date.distantPast
 
         private func open(_ url: URL?, in view: WKWebView) {
-            guard let url, ["http", "https", "tel", "mailto"].contains(url.scheme?.lowercased()) else { return }
+            guard let url, Self.mayOpen(url) else { return }
             Task {
-                let text = try? await view.callAsyncJavaScript("return clicked", contentWorld: .defaultClient) as? String
-                parent.open(url, text ?? "")
+                parent.open(url, try? await view.callAsyncJavaScript("return clicked", contentWorld: .defaultClient) as? String)
             }
         }
+        /// A link of another kind could start something in another app.
+        private static func mayOpen(_ url: URL) -> Bool { ["http", "https", "tel", "mailto"].contains(url.scheme?.lowercased()) }
 
         func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
             let url = task.request.url!

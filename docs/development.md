@@ -19,7 +19,7 @@
 - The app opens with the accounts it knows. Accounts, tabs, labels, addresses and signatures are then read, and tried again after 30 seconds and more until all of it worked. These few requests are outside the engine's share.
 - A migration runs before the first window, so keep it short: iOS ends an app that takes long to start. Work through mail afterwards, as `indexAgain` does.
 - `Extras.swift` has the calls outside the mail API, and what goes with them: calendar replies, login codes and the warnings before a send. Invitations are answered with a calendar reply by mail, since the server offers its own answer only to its web app.
-- Mail older than five minutes gets no notification of its own. What a check finds after a time away is counted, and `missedMail` tells of it once all of it is here. Mail that a search or an opened conversation brings is not counted.
+- Mail older than five minutes gets no notification of its own. What a check finds after a time away is counted, and `missedMail` tells of it once all of it is here. Mail that a search or an opened conversation brings is not counted, nor is mail from before the listing began. When Gmail no longer knows the position, after a week or more away, the mailbox is listed again and nothing is told.
 - A notification keeps the ids of its messages. It goes when none of them is unread in the inbox any more, wherever that happened.
 - Lists observe the database, so a write is all it takes to update every window.
 

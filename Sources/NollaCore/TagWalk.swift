@@ -195,7 +195,7 @@ extension HTML {
     }
 
     /// Characters without any width: soft hyphens and joiners.
-    private static let unseen: Set<UInt32> = [0xAD, 0x34F, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF]
+    static let unseen: Set<UInt32> = [0xAD, 0x34F, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF]
 
     private static let letters: [String: Unicode.Scalar] = {
         // The names of the characters from 160 to 255, in order.

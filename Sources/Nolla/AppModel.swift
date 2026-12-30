@@ -135,6 +135,7 @@ final class AppModel {
                     do { for try await unsent in database.unsent().values(in: database.pool) { self?.unsent = unsent } } catch { self?.show(error) }
                 },
                 Task(priority: .utility) { try? await database.indexAgain() },
+                Task { [weak self] in do { for try await _ in database.unreadMark().values(in: database.pool) { await self?.tidyNotifications(database) } } catch {} },
                 Task { [weak self] in for await event in service.events { self?.handle(event) } },
                 Task { [weak self] in
                     try? await service.startOffline()
@@ -343,7 +344,6 @@ final class AppModel {
             do {
                 for try await counts in database.unreadCounts(["all": all]).values(in: database.pool) {
                     Platform.setBadge(counts["all"] ?? 0)
-                    await tidyNotifications(database)
                 }
             } catch {}
         }
@@ -372,10 +372,13 @@ final class AppModel {
     private func notifyMissed(_ messages: [Message]) {
         guard notifies, let database = service?.database, let account = messages.first?.accountId else { return }
         Task {
-            let id = "missed-\(account)", center = UNUserNotificationCenter.current()
-            // A computer that wakes now and then in the night adds to the one that is already there.
-            let earlier = await center.deliveredNotifications().first { $0.request.identifier == id }?.request.content.userInfo["messages"] as? [String] ?? []
-            guard let unread = try? await database.unread(among: earlier + messages.map(\.id), account: account), !unread.isEmpty else { return }
+            let name = "missed-\(account)-", center = UNUserNotificationCenter.current()
+            // A computer that wakes now and then in the night adds to what is already there. The new one has a name of its own, or
+            // else tidying up after the old one could take it along.
+            let earlier = await center.deliveredNotifications().map(\.request).filter { $0.identifier.hasPrefix(name) }
+            let known = earlier.flatMap { $0.content.userInfo["messages"] as? [String] ?? [] }
+            guard let unread = try? await database.unread(among: known + messages.map(\.id), account: account), !unread.isEmpty else { return }
+            defer { center.removeDeliveredNotifications(withIdentifiers: earlier.map(\.identifier)) }
             guard unread.count > 1 else { return notify(unread) }
             let content = UNMutableNotificationContent()
             (content.title, content.body) = ("\(unread.count) new messages", Self.senders(of: unread))
@@ -383,7 +386,7 @@ final class AppModel {
             content.sound = .default
             content.threadIdentifier = account
             content.userInfo = ["account": account, "messages": unread.map(\.id)]
-            try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            try? await center.add(UNNotificationRequest(identifier: name + UUID().uuidString, content: content, trigger: nil))
         }
     }
 

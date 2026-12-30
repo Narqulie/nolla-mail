@@ -248,6 +248,11 @@ public final class MailDatabase: Sendable {
         }.removeDuplicates()
     }
 
+    /// Changes whenever a message becomes unread in the inbox or stops being that.
+    public func unreadMark() -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<String?>>> {
+        ValueObservation.tracking { try String.fetchOne($0, sql: "SELECT COUNT(*) || ' ' || TOTAL(pk) FROM message WHERE inbox = 1 AND read = 0 AND hidden = 0") }.removeDuplicates()
+    }
+
     // MARK: Reading
 
     public func body(_ message: Message) -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<Body?>>> {
