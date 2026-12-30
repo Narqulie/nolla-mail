@@ -69,6 +69,7 @@ private final class Events: @unchecked Sendable {
     func add(_ event: EngineEvent) { lock.withLock { all.append(event) } }
     var failures: [String] { lock.withLock { all.compactMap { if case .operationFailed(_, let text) = $0 { text } else { nil } } } }
     var new: [String] { lock.withLock { all.flatMap { event -> [String] in if case .newMail(let mail) = event { mail.map(\.id) } else { [] } } } }
+    var missed: [[String]] { lock.withLock { all.compactMap { event -> [String]? in if case .missedMail(let mail) = event { mail.map(\.id) } else { nil } } } }
     /// By the last status.
     var isSyncing: Bool { lock.withLock { all.compactMap { event -> AccountStatus? in if case .status(_, let status) = event { status } else { nil } }.last == .syncing } }
     var signedOut: Bool { lock.withLock { all.contains { if case .signedOut = $0 { true } else { false } } } }
@@ -417,6 +418,22 @@ private final class Events: @unchecked Sendable {
         #expect(looks.count == 2 && looks[1] - looks[0] >= 60)
         // No page of changes goes before it.
         #expect(made.filter { $0.what == "changes" && $0.at < looks.last ?? 0 }.count == 1)
+    }
+
+    /// Mail of the night is told of once, when all of it is here, and mail that was found by a search is not told of at all.
+    @Test func mailOfTheNightIsToldOfOnce() async throws {
+        @Sendable func patch(_ id: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":1000,"read":false,"roles":["inbox"]}}"# }
+        let host = host
+        _ = try await requests(minutes: 4, listing: false) { _, path in
+            guard path.hasSuffix("changes") else {
+                return path.hasSuffix("threads") ? (200, #"{"threads":[{"messages":[{"id":"newest"}]}]}"#) : (200, #"{"changes":[\#(patch("newest"))],"bodies":[],"unresolved":[]}"#)
+            }
+            let page = StubServer.requests(host).count { $0.hasSuffix("changes") }
+            return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(page < 4 ? patch("m\(page)") : "")]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":\#(page >= 3)"#))
+        }
+        #expect(events.missed.map { $0.sorted() } == [["m1", "m2", "m3", "newest"]])
+        #expect(events.new.isEmpty)
+        #expect(try await db.unread(among: ["m1", "newest", "gone"], account: "a").map(\.id).sorted() == ["m1", "newest"])
     }
 
     @Test func throttledChangesRestLongerEachTime() async throws {

@@ -272,6 +272,12 @@ import Testing
         #expect(try await thread().unread)
     }
 
+    @Test func namesOfSenders() async throws {
+        for (index, name) in ["A", "B", "B", "C", "D"].enumerated() { try await add("\(index)", thread: "\(index)", from: name, read: false) }
+        let mail = try await db.unread(among: ["0", "1", "2", "3", "4"], account: "a").sorted { $0.id < $1.id }
+        #expect(AppModel.senders(of: mail) == "A, B and 2 others" && AppModel.senders(of: Array(mail[..<4])) == "A, B and C" && AppModel.senders(of: Array(mail[1..<3])) == "B")
+    }
+
     @Test func moveToInboxSaysWhenThereIsNothingToMove() async throws {
         try await add("1", thread: "t1")
         let window = try await window(select: "t1")

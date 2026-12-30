@@ -212,6 +212,7 @@ final class AppModel {
         case .status(let account, let new): if status[account] != new { status[account] = new }
         case .operationFailed(_, let message): show(Toast(text: message, isError: true))
         case .newMail(let messages): notify(messages)
+        case .missedMail(let messages): notifyMissed(messages)
         case .signedOut:
             Task {
                 await signOut(erase: false)
@@ -342,14 +343,60 @@ final class AppModel {
             do {
                 for try await counts in database.unreadCounts(["all": all]).values(in: database.pool) {
                     Platform.setBadge(counts["all"] ?? 0)
+                    await tidyNotifications(database)
                 }
             } catch {}
         }
     }
 
+    /// Takes away the notifications of mail that was read, archived or deleted, here or on another device.
+    private func tidyNotifications(_ database: MailDatabase) async {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        var done: [String] = []
+        for request in await center.deliveredNotifications().map(\.request) {
+            let info = request.content.userInfo
+            // One the server made does not say which message it is about.
+            guard let account = info["account"] as? String else { continue }
+            let ids = info["messages"] as? [String] ?? [request.identifier]
+            if let left = try? await database.unread(among: ids, account: account), left.isEmpty { done.append(request.identifier) }
+        }
+        if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
+    }
+
+    private var notifies: Bool {
+        !Platform.isActive && Bundle.main.bundleIdentifier != nil && UserDefaults.standard.object(forKey: Self.notificationsKey) as? Bool ?? true
+    }
+
+    /// One notification per account for all the mail that came while this device was away.
+    private func notifyMissed(_ messages: [Message]) {
+        guard notifies, let database = service?.database, let account = messages.first?.accountId else { return }
+        Task {
+            let id = "missed-\(account)", center = UNUserNotificationCenter.current()
+            // A computer that wakes now and then in the night adds to the one that is already there.
+            let earlier = await center.deliveredNotifications().first { $0.request.identifier == id }?.request.content.userInfo["messages"] as? [String] ?? []
+            guard let unread = try? await database.unread(among: earlier + messages.map(\.id), account: account), !unread.isEmpty else { return }
+            guard unread.count > 1 else { return notify(unread) }
+            let content = UNMutableNotificationContent()
+            (content.title, content.body) = ("\(unread.count) new messages", Self.senders(of: unread))
+            if accounts.count > 1 { content.subtitle = accounts.first { $0.id == account }?.account.email ?? "" }
+            content.sound = .default
+            content.threadIdentifier = account
+            content.userInfo = ["account": account, "messages": unread.map(\.id)]
+            try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        }
+    }
+
+    /// "Leah, Rina Levi and 3 others".
+    static func senders(of messages: [Message]) -> String {
+        var names: [String] = []
+        for name in messages.map({ Address($0.sender).display }) where !names.contains(name) { names.append(name) }
+        if names.count > 3 { names = names.prefix(2) + ["\(names.count - 2) others"] }
+        return names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
     private func notify(_ messages: [Message]) {
-        guard !Platform.isActive, Bundle.main.bundleIdentifier != nil,
-              UserDefaults.standard.object(forKey: Self.notificationsKey) as? Bool ?? true else { return }
+        guard notifies else { return }
         for message in messages.suffix(5) {
             let content = UNMutableNotificationContent()
             let sender = Address(message.sender).display

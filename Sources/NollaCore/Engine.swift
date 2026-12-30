@@ -11,6 +11,8 @@ public enum AccountStatus: Sendable, Equatable {
 public enum EngineEvent: Sendable {
     case status(account: String, AccountStatus)
     case newMail([Message])
+    /// Mail that came while this device was away, once all of it is here.
+    case missedMail([Message])
     case operationFailed(id: String, message: String)
     case signedOut
 }
@@ -53,6 +55,8 @@ public actor Engine {
     private var behind: Set<String> = [], putOff: [String: Int] = [:]
     /// The newest mail is to be looked up before the engine reads through the changes since the last time.
     private var wantsNewest = false
+    /// New mail that is too old to announce by itself.
+    private var missed: [Message] = []
     /// Gmail units asked for in the last minute, whether or not the answer was good.
     private var spent: [(at: Date, units: Int)] = []
     /// Nothing is read from the mailbox before this, and how often in a row that was needed.
@@ -173,7 +177,7 @@ public actor Engine {
         let rest = secondsUntilAffordable(wantsNewest ? Self.newestUnits : Self.pageSize * Self.unitsPerMessage + 5)
         if wantsNewest, rest == 0 {
             wantsNewest = false
-            do { _ = try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit) } catch {
+            do { missed += try await search(SearchQuery("in:inbox"), gmail: true, limit: Self.newestLimit).older } catch {
                 if case MailError.paused = error { wantsNewest = true } else { wantsNewest = error is URLError }
                 // Any other error would come again, and the changes bring the mail too.
                 if wantsNewest { throw error }
@@ -278,7 +282,11 @@ public actor Engine {
                 behind.remove(stream.streamId)
                 nextCheck[stream.streamId] = now() + (stream.low ? Self.lowPrioritySeconds : Self.checkSeconds)
             }
-            announce(new)
+            missed += announce(new)
+            if behind.isEmpty, !missed.isEmpty {
+                emit(.missedMail(missed))
+                missed = []
+            }
         case "reset_required": try await restart(stream)
         case "blocked_auth": throw MailError.reconnectAccount
         case "paused" where result.reason == "throttled":
@@ -293,9 +301,11 @@ public actor Engine {
         }
     }
 
-    private func announce(_ new: [Message]) {
-        let recent = new.filter { $0.receivedAt > MailDatabase.nowMs - 5 * 60_000 }
+    /// Returns what is too old for a notification of its own.
+    private func announce(_ new: [Message]) -> [Message] {
+        let line = MailDatabase.nowMs - 5 * 60_000, recent = new.filter { $0.receivedAt > line }
         if !recent.isEmpty { emit(.newMail(recent)) }
+        return new.filter { $0.receivedAt <= line }
     }
 
     /// The server no longer knows our position: list the mailbox again.
@@ -448,8 +458,8 @@ public actor Engine {
         } while page != nil
     }
 
-    /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this device. `full` means it gave as many as were asked for, so there can be more.
-    func search(_ query: SearchQuery, gmail: Bool, limit: Int = searchLimit) async throws -> (ids: [String], full: Bool) {
+    /// Searches the whole mailbox on the server and returns the ids it found, after saving messages new to this device. `full` means it gave as many as were asked for, so there can be more, and `older` is inbox mail that was new to this device and not announced.
+    func search(_ query: SearchQuery, gmail: Bool, limit: Int = searchLimit) async throws -> (ids: [String], full: Bool, older: [Message]) {
         // What is on this device is found without the server.
         func checkRested() throws { if restUntil > now() { throw MailError.paused(seconds: restUntil.timeIntervalSince(now())) } }
         try checkRested()
@@ -481,7 +491,7 @@ public actor Engine {
                 ids = result.matches.map(\.messageId)
                 wanted = ids
                 full = result.nextPage != nil
-            } catch MailError.unsupported { return ([], false) }
+            } catch MailError.unsupported { return ([], false, []) }
         }
         let id = account
         let candidates = wanted
@@ -489,18 +499,20 @@ public actor Engine {
             try SQLRequest<String>("SELECT id FROM message WHERE accountId = \(id) AND id IN \(candidates)").fetchSet(db)
         }
         let unknown = candidates.filter { !known.contains($0) }
+        var older: [Message] = []
         for start in stride(from: 0, to: unknown.count, by: 20) {
             try checkRested()
             let batch = unknown[start..<min(start + 20, unknown.count)]
             let found: HydrationResult = try await mail("hydration", units: gmail ? batch.count * Self.unitsPerMessage : 0, [
                 "session": session, "purpose": "body", "keys": batch.map { ["accountId": account, "messageId": $0] },
             ])
-            try await addUnknown(found.changes, bodies: found.bodies)
+            older += try await addUnknown(found.changes, bodies: found.bodies)
         }
-        return (ids, full)
+        return (ids, full, older)
     }
 
-    private func addUnknown(_ changes: [ProviderChange], bodies: [BodyObservation] = []) async throws {
+    @discardableResult
+    private func addUnknown(_ changes: [ProviderChange], bodies: [BodyObservation] = []) async throws -> [Message] {
         let id = account, database = database
         let added = try await database.pool.write { db in
             let new = try changes.filter { change in
@@ -510,7 +522,7 @@ public actor Engine {
             }
             return try database.apply(new, bodies: bodies, account: id, in: db)
         }
-        announce(added)
+        return announce(added)
     }
 
     // MARK: Sending changes

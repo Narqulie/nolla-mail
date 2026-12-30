@@ -393,6 +393,15 @@ public final class MailDatabase: Sendable {
         }
     }
 
+    /// Those of these messages that are still unread in the inbox, newest first.
+    public func unread(among ids: [String], account: String) async throws -> [Message] {
+        try await pool.read { db in
+            try SQLRequest<Message>("""
+                SELECT * FROM message WHERE accountId = \(account) AND id IN \(ids) AND inbox = 1 AND read = 0 AND hidden = 0 ORDER BY receivedAt DESC
+                """).fetchAll(db)
+        }
+    }
+
     private func set(_ column: String, _ json: String, account: String) async throws {
         try await pool.write { db in
             try db.execute(sql: "UPDATE account SET \(column) = ? WHERE id = ?", arguments: [json, account])
