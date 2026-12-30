@@ -26,10 +26,10 @@ import Testing
         })
     }
 
-    private func add(_ id: String, account: String = "a", thread: String, roles: String = "\"inbox\"") async throws {
+    private func add(_ id: String, account: String = "a", thread: String, roles: String = "\"inbox\"", from: String = "") async throws {
         let json = """
             {"kind":"message_patch","key":{"accountId":"\(account)","messageId":"\(id)"},"reference":{"accountId":"\(account)","conversationId":"\(thread)"},
-            "fields":{"receivedAtMs":\(MailDatabase.nowMs),"roles":[\(roles)]}}
+            "fields":{"from":"\(from)","receivedAtMs":\(MailDatabase.nowMs),"roles":[\(roles)]}}
             """
         try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: account, in: $0) }
     }
@@ -228,6 +228,17 @@ import Testing
         try await settled()
         #expect(!window.searchFellShort)
         await service.stop()
+    }
+
+    /// Unsubscribing takes a while, and by then the user can be reading something else.
+    @Test func archivingASendersMailLeavesOtherMailOpen() async throws {
+        try await add("1", thread: "t1", from: at("news"))
+        try await add("2", thread: "t2", from: at("friend"))
+        let window = try await window(select: "t2")
+        let news = try #require(try await db.messages(in: ThreadID(accountId: "a", threadId: "t1")).first)
+        window.block(SenderPrompt(message: news, options: Unsubscribe(header: nil)), archive: true)
+        #expect(try await changes().map(\.targets) == [["1"]])
+        #expect(window.selection.map(\.threadId) == ["t2"])
     }
 
     @Test func mailThatCannotBeSnoozedStaysOpen() async throws {

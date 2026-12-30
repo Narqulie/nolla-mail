@@ -692,7 +692,9 @@ final class WindowModel {
 
     private func archiveAll(from prompt: SenderPrompt) async {
         guard let messages = try? await app.service?.database.inboxMessages(from: prompt.address.email, account: prompt.message.accountId) else { return }
-        advance()
+        // The user can have opened other mail meanwhile, and that stays open.
+        let leaving = Set(messages.map { ThreadID(accountId: $0.accountId, threadId: $0.threadId) })
+        if selectedThreads.allSatisfy({ leaving.contains($0.id) }) { advance() }
         app.perform(.archive, on: messages, title: "Archived mail from \(prompt.address.display)")
     }
 
