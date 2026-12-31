@@ -3,7 +3,7 @@
 # SIGN_ID picks the codesign identity. A stable one keeps Keychain access between builds; "-" signs ad hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=${VERSION:-0.6.0}
+VERSION=${VERSION:-0.7.0}
 CONFIG=${CONFIG:-release}
 SIGN_ID=${SIGN_ID:-Apple Development}
 # A development build is an app of its own, so that trying it does not touch the settings of the installed one.

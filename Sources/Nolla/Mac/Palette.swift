@@ -24,6 +24,7 @@ struct Palette: View {
         }
         for box in Mailbox.allCases { all.append(Command(title: "Go to \(box.title)", icon: box.icon) { go(.mailbox(box)) }) }
         all.append(Command(title: "Go to Scheduled", icon: "calendar.badge.clock") { go(.scheduled) })
+        all.append(Command(title: "Go to Attachments", icon: "paperclip") { go(.attachments) })
         for (index, state) in model.app.accounts.enumerated() where model.app.accounts.count > 1 {
             all.append(Command(title: "Switch to \(state.account.email)", icon: "person.crop.circle", hint: "⌘\(index + 1)") { model.show(account: state.id) })
         }

@@ -21,7 +21,10 @@ struct NollaPhoneApp: App {
                 Task { await model.service?.checkForMail() }
                 Task { await model.tidyNotifications() }
                 model.refreshSettings()
-            case .background: finish()
+            case .background:
+                finish()
+                // The colours can have changed.
+                Platform.updateWidget()
             default: break
             }
         }

@@ -55,6 +55,26 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
     public var hasDraft: Bool { messages.contains { $0.draft } }
 }
 
+/// A file and the message it came with.
+public struct MailFile: Identifiable, Hashable, Sendable {
+    public var file: Attachment, message: Message
+    public var id: String { "\(message.accountId)/\(message.id)/\(file.id)" }
+
+    public enum Kind: String, CaseIterable, Sendable { case pdf, image, document, other }
+    public var kind: Kind {
+        let type = file.mimeType.lowercased(), ending = (file.filename as NSString).pathExtension.lowercased()
+        if type == "application/pdf" || ending == "pdf" { return .pdf }
+        // The name decides over "application/octet-stream", which some programs say of everything.
+        if type.hasPrefix("image/") || ["jpg", "jpeg", "png", "heic", "gif", "webp", "tif", "tiff"].contains(ending) { return .image }
+        if ["doc", "docx", "odt", "rtf", "txt", "md", "pages", "xls", "xlsx", "ods", "csv", "numbers", "ppt", "pptx", "odp", "key"].contains(ending) { return .document }
+        return .other
+    }
+
+    public func matches(_ text: String) -> Bool {
+        text.isEmpty || [file.filename, message.sender, message.subject].contains { $0.localizedStandardContains(text) }
+    }
+}
+
 public struct Body: Sendable, Equatable {
     public var html: String?
     public var text: String?
@@ -285,6 +305,22 @@ public final class MailDatabase: Sendable {
         let attachments: String = row["attachments"]
         return Body(html: unpack(row["html"]), text: unpack(row["text"]),
                     attachments: try JSONDecoder().decode([Attachment].self, from: Data(attachments.utf8)))
+    }
+
+    /// The files of all mail on this device, newest first. Pictures inside the text of a message are not among them.
+    public func files(accounts: [String]) -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<[MailFile]>>> {
+        ValueObservation.tracking { db in
+            // shortcut: the newest 2,000 messages with files, and older ones are found by a search. Load in pages when that is too few.
+            let rows = try SQLRequest<Row>("""
+                SELECT m.*, b.attachments FROM message m JOIN body b ON b.messagePk = m.pk
+                WHERE m.accountId IN \(accounts) AND m.hasAttachments = 1 AND m.trash = 0 AND m.spam = 0 AND m.draft = 0 AND m.hidden = 0
+                ORDER BY m.receivedAt DESC, m.pk LIMIT 2000
+                """).fetchAll(db)
+            return try rows.flatMap { row in
+                let message = try Message(row: row), files = try JSONDecoder().decode([Attachment].self, from: Data((row["attachments"] as String).utf8))
+                return files.filter { !$0.inline || $0.contentId == nil || !$0.mimeType.lowercased().hasPrefix("image/") }.map { MailFile(file: $0, message: message) }
+            }
+        }.removeDuplicates()
     }
 
     /// People from past mail, most frequent first.

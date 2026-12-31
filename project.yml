@@ -6,7 +6,7 @@ packages:
   NollaCore: { path: . }
 settings:
   base:
-    MARKETING_VERSION: 0.6.0
+    MARKETING_VERSION: 0.7.0
     CURRENT_PROJECT_VERSION: 1
     SWIFT_VERSION: 6.0
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
@@ -27,6 +27,7 @@ targets:
     dependencies:
       - package: NollaCore
       - target: Share
+      - target: Widget
     info:
       path: build/Phone-Info.plist
       properties:
@@ -39,7 +40,7 @@ targets:
         UIBackgroundModes: [remote-notification]
         CoreSpotlightContinuation: true
         # The share extension opens the app with it.
-        CFBundleURLTypes: [{ CFBundleURLName: com.narqulie.nolla.share, CFBundleURLSchemes: [nolla-share] }]
+        CFBundleURLTypes: [{ CFBundleURLName: com.narqulie.nolla.share, CFBundleURLSchemes: [nolla-share] }, { CFBundleURLName: com.narqulie.nolla.widget, CFBundleURLSchemes: [nolla] }]
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: GNU AGPL v3. Not affiliated with Inbox Zero Inc.
         NSLocalNetworkUsageDescription: Nolla connects to your Inbox Zero server when it is on this network, and to printers.
@@ -81,6 +82,28 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.narqulie.nolla.share
+        TARGETED_DEVICE_FAMILY: 1
+        CODE_SIGN_ENTITLEMENTS: Resources/Share.entitlements
+  Widget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources/Widget
+      - path: Sources/Nolla/Scheme.swift
+      - path: Sources/Nolla/Phone/WidgetMail.swift
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    info:
+      path: build/Widget-Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDisplayName: Nolla
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.narqulie.nolla.widget
         TARGETED_DEVICE_FAMILY: 1
         CODE_SIGN_ENTITLEMENTS: Resources/Share.entitlements
 schemes:

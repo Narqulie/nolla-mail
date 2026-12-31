@@ -63,6 +63,7 @@ final class AppModel {
     private(set) var undoTitle: String?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var spotlight: Spotlight?
+    @ObservationIgnored private var widgetTask: Task<Void, Never>?
     @ObservationIgnored private var badgeTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var signInSession: ASWebAuthenticationSession?
@@ -187,6 +188,7 @@ final class AppModel {
         guard let service else { return }
         tasks.forEach { $0.cancel() }
         badgeTask?.cancel()
+        widgetTask?.cancel()
         // Without their entry here they tell of nothing more.
         let running = sortings.values
         sortings = [:]
@@ -384,6 +386,9 @@ final class AppModel {
         guard let database = service?.database else { return }
         badgeTask?.cancel()
         let all = ListQuery(parts: Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, Filter.mailbox(.inbox)) }))
+        let unread = ListQuery(parts: all.parts.mapValues { .all([$0, .read(false)]) })
+        widgetTask?.cancel()
+        widgetTask = Task { do { for try await threads in database.threads(unread, limit: 3).values(in: database.pool) { Platform.showUnread(threads) } } catch {} }
         badgeTask = Task {
             do {
                 for try await counts in database.unreadCounts(["all": all]).values(in: database.pool) {

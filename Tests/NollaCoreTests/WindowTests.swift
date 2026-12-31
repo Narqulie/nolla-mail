@@ -118,6 +118,24 @@ import Testing
         #expect(try await changes(4).suffix(2).map(\.change) == [.unarchive, .label(id: "L", present: false)])
     }
 
+    @Test func filesOfAllMailAreListed() async throws {
+        func bring(_ id: String, _ roles: String, at: Int, _ files: String) async throws {
+            let change = try JSONDecoder().decode(ProviderChange.self, from: Data(#"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"subject":"About \#(id)","from":"Ada","receivedAtMs":\#(at),"roles":[\#(roles)],"hasAttachments":true}}"#.utf8))
+            let body = try JSONDecoder().decode(BodyObservation.self, from: Data(#"{"key":{"accountId":"a","messageId":"\#(id)"},"html":"x","attachments":[\#(files)]}"#.utf8))
+            try await db.pool.write { [db] in _ = try db.apply([change], bodies: [body], account: "a", in: $0) }
+        }
+        func file(_ name: String, _ type: String, inline: Bool = false) -> String { #"{"attachmentId":"\#(name)","filename":"\#(name)","mimeType":"\#(type)","size":1,"inline":\#(inline),"contentId":"c"}"# }
+        try await bring("1", "", at: 1, [file("lasku.pdf", "application/octet-stream"), file("logo.png", "image/png", inline: true), file("scan.pdf", "application/pdf", inline: true)].joined(separator: ","))
+        try await bring("2", "\"inbox\"", at: 2, file("photo.HEIC", "image/heic"))
+        try await bring("3", "\"trash\"", at: 3, file("gone.pdf", "application/pdf"))
+        for try await files in db.files(accounts: ["a"]).values(in: db.pool) {
+            #expect(files.map(\.file.filename) == ["photo.HEIC", "lasku.pdf", "scan.pdf"] && files.map(\.kind) == [.image, .pdf, .pdf])
+            #expect(files.filter { $0.matches("LASK") }.count == 1 && files.filter { $0.matches("about 2") }.count == 1 && files.filter { $0.matches("ada") }.count == 3)
+            break
+        }
+        for try await files in db.files(accounts: ["b"]).values(in: db.pool) { #expect(files.isEmpty); break }
+    }
+
     @Test func archivedMailCanBeSnoozedFromASearch() async throws {
         try await add("1", thread: "t1", roles: "")
         try await window(search: "newer_than:1d", select: "t1").snooze(until: .now + 3600)

@@ -354,53 +354,72 @@ struct LinkQuestion: ViewModifier {
     }
 }
 
+/// Fetches files to look at or to save.
+@Observable
+final class FileOpener {
+    var shown: URL?
+    /// Files on their way, by message and file.
+    private(set) var busy: Set<String> = []
+
+    func isBusy(_ file: Attachment, _ message: Message) -> Bool { busy.contains(message.id + file.id) }
+
+    private func load(_ file: Attachment, of message: Message) async throws -> Data {
+        guard let service = AppModel.shared.service else { throw MailError.signedOut }
+        busy.insert(message.id + file.id)
+        defer { busy.remove(message.id + file.id) }
+        return try await service.attachment(file, of: message)
+    }
+
+    /// What cannot be shown is offered to save.
+    func open(_ file: Attachment, of message: Message) async {
+        let name = Preview.safeName(file.filename)
+        guard Preview.canShow(name) else { return await save([file], of: message) }
+        do { shown = try Preview.file(try await load(file, of: message), name: name) } catch { AppModel.shared.show(error) }
+    }
+
+    func save(_ files: [Attachment], of message: Message) async {
+        do { try await Platform.save(files.map { Preview.safeName($0.filename) }) { try await load(files[$0], of: message) } } catch { AppModel.shared.show(error) }
+    }
+}
+
 struct AttachmentList: View {
     let files: [Attachment]
     let message: Message
-    @Environment(AppModel.self) private var app
-    @State private var shown: URL?
-    @State private var busy: Set<String> = []
+    @State private var opener = FileOpener()
 
     var body: some View {
         FlowLayout(spacing: 8) {
             ForEach(files) { file in chip(file) }
-            if files.count > 1 { Button("Save All…") { Task { await save(files) } }.disabled(!busy.isEmpty) }
+            if files.count > 1 { Button("Save All…") { Task { await opener.save(files, of: message) } }.disabled(!opener.busy.isEmpty) }
         }
-        .quickLookPreview($shown)
+        .quickLookPreview($opener.shown)
     }
 
     private func chip(_ file: Attachment) -> some View {
         let name = Preview.safeName(file.filename), canShow = Preview.canShow(name)
-        return Button { Task { canShow ? await preview(file) : await save([file]) } } label: {
+        return Button { Task { await opener.open(file, of: message) } } label: {
             HStack(spacing: 7) {
-                if busy.contains(file.id) { ProgressView().controlSize(.mini) } else {
+                if opener.isBusy(file, message) { ProgressView().controlSize(.mini) } else {
                     Platform.icon(forFile: name).resizable().scaledToFit().frame(width: 18, height: 18)
                 }
                 Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 Text(Int64(file.size), format: .byteCount(style: .file)).foregroundStyle(.secondary).font(.caption)
             }.padding(.vertical, 2)
         }
-        .buttonStyle(.bordered).disabled(busy.contains(file.id))
+        .buttonStyle(.bordered).disabled(opener.isBusy(file, message))
         .help(canShow ? "Preview \(name). Control-click to save." : "Save \(name)")
-        .contextMenu {
-            if canShow { Button("Preview", systemImage: "eye") { Task { await preview(file) } } }
-            Button("Save As…", systemImage: "square.and.arrow.down") { Task { await save([file]) } }
-        }
+        .contextMenu { FileMenu(file: file, message: message, opener: opener) }
     }
+}
 
-    private func load(_ file: Attachment) async throws -> Data {
-        guard let service = app.service else { throw MailError.signedOut }
-        busy.insert(file.id)
-        defer { busy.remove(file.id) }
-        return try await service.attachment(file, of: message)
-    }
+struct FileMenu: View {
+    let file: Attachment
+    let message: Message
+    let opener: FileOpener
 
-    private func preview(_ file: Attachment) async {
-        do { shown = try Preview.file(try await load(file), name: Preview.safeName(file.filename)) } catch { app.show(error) }
-    }
-
-    private func save(_ files: [Attachment]) async {
-        do { try await Platform.save(files.map { Preview.safeName($0.filename) }) { try await load(files[$0]) } } catch { app.show(error) }
+    var body: some View {
+        if Preview.canShow(Preview.safeName(file.filename)) { Button("Preview", systemImage: "eye") { Task { await opener.open(file, of: message) } } }
+        Button("Save As…", systemImage: "square.and.arrow.down") { Task { await opener.save([file], of: message) } }
     }
 }
 

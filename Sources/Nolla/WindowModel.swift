@@ -10,6 +10,8 @@ enum Place: Hashable {
     case label(String)
     /// Messages the server will send later. They are not in the local store.
     case scheduled
+    /// The files of all mail. The list of conversations then holds only the one that is open.
+    case attachments
     /// Conversations the assistant or a notification pointed at.
     case picked([ThreadID])
 
@@ -18,6 +20,7 @@ enum Place: Hashable {
         case .mailbox(let box): box.title
         case .label(let name): name
         case .scheduled: "Scheduled"
+        case .attachments: "Attachments"
         case .picked(let ids): ids.count == 1 ? "Conversation" : "From the Assistant"
         }
     }
@@ -130,6 +133,15 @@ final class WindowModel {
         selection = [id]
     }
 
+    /// Opens a conversation beside the list of files, or on top of it.
+    func show(threadOf message: Message) {
+        let id = ThreadID(accountId: message.accountId, threadId: message.threadId)
+        guard opensSelection else { return open(id) }
+        keep = id
+        observe()
+        selection = [id]
+    }
+
     // MARK: Scope
 
     var accounts: [MailDatabase.AccountState] {
@@ -195,6 +207,7 @@ final class WindowModel {
                 }
             case .picked(let ids): parts[state.id] = .threads(ids.filter { $0.accountId == state.id }.map(\.threadId))
             case .scheduled: break
+            case .attachments: parts[state.id] = .any([])
             }
         }
         return ListQuery(parts: parts)

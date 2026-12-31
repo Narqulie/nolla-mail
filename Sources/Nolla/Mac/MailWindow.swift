@@ -13,7 +13,9 @@ struct MailWindow: View {
             Sidebar(model: model).column().navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
         } content: {
             Group {
-                if model.place == .scheduled, !model.isSearching { ScheduledList(model: model) } else { ThreadList(model: model) }
+                if model.isSearching { ThreadList(model: model) } else if model.place == .scheduled { ScheduledList(model: model) } else if model.place == .attachments {
+                    FileList(model: model)
+                } else { ThreadList(model: model) }
             }
             .washed().column()
             .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 560)

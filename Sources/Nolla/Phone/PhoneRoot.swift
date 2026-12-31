@@ -74,6 +74,12 @@ struct PhoneRoot: View {
         .onChange(of: app.pendingThread) { takePendingThread() }
         .onChange(of: app.pendingSearch) { takePendingSearch() }
         .modifier(SpotlightAnswers())
+        // From the widget.
+        .onOpenURL { url in
+            guard url.scheme == "nolla", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "thread" else { return }
+            let values = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
+            if let account = values["account"], let id = values["id"], app.accounts.isEmpty || app.accounts.contains(where: { $0.id == account }) { app.open(ThreadID(accountId: account, threadId: id)) }
+        }
         .onChange(of: model.opened) {
             guard model.opened != nil else { return }
             showsList = true
@@ -161,6 +167,7 @@ private struct Mailboxes: View {
                 ForEach(Mailbox.allCases, id: \.self) { box in
                     row(box.title, box.icon, .mailbox(box), count: box == .inbox ? model.unread[""] ?? 0 : 0)
                     if box == .sent { row("Scheduled", "calendar.badge.clock", .scheduled) }
+                    if box == .all { row("Attachments", "paperclip", .attachments) }
                 }
             }
             if !model.labels.isEmpty {
@@ -205,7 +212,9 @@ private struct PhoneList: View {
 
     var body: some View {
         Group {
-            if model.place == .scheduled, !model.isSearching { ScheduledList(model: model).topBar { EmptyView() } } else { ThreadList(model: model) }
+            if model.isSearching { ThreadList(model: model) } else if model.place == .scheduled { ScheduledList(model: model).topBar { EmptyView() } } else if model.place == .attachments {
+                FileList(model: model)
+            } else { ThreadList(model: model) }
         }
         .washed()
         .environment(\.editMode, .constant(model.selecting ? .active : .inactive))

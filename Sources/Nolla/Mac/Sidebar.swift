@@ -22,6 +22,7 @@ struct Sidebar: View {
                         .badge(box == .inbox ? model.unread[""] ?? 0 : 0)
                         .tag(Place.mailbox(box))
                     if box == .sent { Label("Scheduled", systemImage: "calendar.badge.clock").tag(Place.scheduled) }
+                    if box == .all { Label("Attachments", systemImage: "paperclip").tag(Place.attachments) }
                 }.listItemTint(tint)
             }
             Section(isExpanded: $labelsExpanded) {
