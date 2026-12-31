@@ -27,9 +27,6 @@ enum Platform {
     /// Tests have no app.
     static func setBadge(_ count: Int) { NSApp?.dockTile.badgeLabel = count == 0 ? nil : "\(count)" }
 
-    /// The Mac has no widget.
-    static func showUnread(_ threads: [ThreadSummary]) {}
-
     /// Shows a mail window, where the conversation of a notification opens.
     static func bringForward() {
         NSApp.activate()

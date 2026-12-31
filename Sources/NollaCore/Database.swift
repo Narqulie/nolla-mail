@@ -312,9 +312,10 @@ public final class MailDatabase: Sendable {
         ValueObservation.tracking { db in
             // shortcut: the newest 2,000 messages with files, and older ones are found by a search. Load in pages when that is too few.
             let rows = try SQLRequest<Row>("""
-                SELECT m.*, b.attachments FROM message m JOIN body b ON b.messagePk = m.pk
-                WHERE m.accountId IN \(accounts) AND m.hasAttachments = 1 AND m.trash = 0 AND m.spam = 0 AND m.draft = 0 AND m.hidden = 0
-                ORDER BY m.receivedAt DESC, m.pk LIMIT 2000
+                SELECT m.*, b.attachments FROM message m JOIN body b ON b.messagePk = m.pk WHERE m.pk IN (
+                    SELECT pk FROM message WHERE accountId IN \(accounts) AND hasAttachments = 1 AND trash = 0 AND spam = 0 AND draft = 0 AND hidden = 0
+                    ORDER BY receivedAt DESC, pk LIMIT 2000)
+                ORDER BY m.receivedAt DESC, m.pk
                 """).fetchAll(db)
             return try rows.flatMap { row in
                 let message = try Message(row: row), files = try JSONDecoder().decode([Attachment].self, from: Data((row["attachments"] as String).utf8))

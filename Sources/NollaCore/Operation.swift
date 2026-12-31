@@ -195,15 +195,23 @@ extension MailDatabase {
 
     /// Archives new mail in muted conversations, in the same write that brings it, so that it never shows in the inbox.
     func archiveMuted(_ new: Set<String>, account: String, in db: Database) throws {
-        let muted = try SQLRequest<String>("""
-            SELECT m.id FROM message m WHERE m.accountId = \(account) AND m.id IN \(Array(new)) AND m.inbox = 1 AND EXISTS (
-                SELECT 1 FROM message o INDEXED BY message_thread JOIN messageLabel l ON l.messagePk = o.pk
-                WHERE o.accountId = m.accountId AND o.threadId = m.threadId AND l.labelId IN (
-                    SELECT json_extract(j.value, '$.id') FROM account a, json_each(a.labels) j
-                    WHERE a.id = m.accountId AND json_extract(j.value, '$.name') = \(Self.mutedLabel) COLLATE NOCASE))
-            """).fetchAll(db)
-        guard !muted.isEmpty else { return }
-        try enqueue(.archive, targets: muted, intent: Self.intent(.archive, messages: muted, account: account), account: account, in: db)
+        let labels = try String.fetchAll(db, sql: """
+            SELECT json_extract(j.value, '$.id') FROM account a, json_each(a.labels) j WHERE a.id = ? AND json_extract(j.value, '$.name') = ? COLLATE NOCASE
+            """, arguments: [account, Self.mutedLabel])
+        for label in labels {
+            // Mail with the label itself is not new, only new on this device. In the inbox it was put back there.
+            let muted = try SQLRequest<String>("""
+                SELECT m.id FROM message m WHERE m.accountId = \(account) AND m.id IN \(Array(new)) AND m.inbox = 1
+                AND NOT EXISTS (SELECT 1 FROM messageLabel l WHERE l.messagePk = m.pk AND l.labelId = \(label))
+                AND EXISTS (SELECT 1 FROM message o INDEXED BY message_thread JOIN messageLabel l ON l.messagePk = o.pk
+                    WHERE o.accountId = m.accountId AND o.threadId = m.threadId AND l.labelId = \(label))
+                """).fetchAll(db)
+            guard !muted.isEmpty else { continue }
+            // With the label on the newest mail too, the conversation stays muted when the older mail is gone.
+            for change in [Change.archive, .label(id: label, present: true)] {
+                try enqueue(change, targets: muted, intent: Self.intent(change, messages: muted, account: account), account: account, in: db)
+            }
+        }
     }
 
     private static func intent(_ change: Change, messages: [String], account: String) -> [String: Any] {

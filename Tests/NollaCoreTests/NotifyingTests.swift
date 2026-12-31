@@ -92,6 +92,11 @@ import Testing
         #expect(try await told([Self.needsAction + "," + Self.dev], read: true) == ["n off ", "m off "])
     }
 
+    /// Reading the database fails in a cancelled task, which must not count as unread.
+    @Test(.timeLimit(.minutes(1))) func mailReadMeanwhileIsNotToldOfWhenTimeIsCut() async throws {
+        #expect(try await told([Self.dev], seconds: 30, read: true, cancelAfter: 1) == ["m off "])
+    }
+
     @Test func aServerThatHangsIsNotWaitedFor() async {
         #expect(await MailService.within(0.05) { try await Task.sleep(for: .seconds(30)); return 1 } == nil)
         #expect(await MailService.within(30) { 1 } == 1)

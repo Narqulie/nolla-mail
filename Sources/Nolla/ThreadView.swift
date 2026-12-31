@@ -358,6 +358,8 @@ struct LinkQuestion: ViewModifier {
 @Observable
 final class FileOpener {
     var shown: URL?
+    /// The file asked for last. A slower one before it does not take its place.
+    private var wanted: String?
     /// Files on their way, by message and file.
     private(set) var busy: Set<String> = []
 
@@ -374,7 +376,11 @@ final class FileOpener {
     func open(_ file: Attachment, of message: Message) async {
         let name = Preview.safeName(file.filename)
         guard Preview.canShow(name) else { return await save([file], of: message) }
-        do { shown = try Preview.file(try await load(file, of: message), name: name) } catch { AppModel.shared.show(error) }
+        wanted = message.id + file.id
+        do {
+            let data = try await load(file, of: message)
+            if wanted == message.id + file.id { shown = try Preview.file(data, name: name) }
+        } catch { AppModel.shared.show(error) }
     }
 
     func save(_ files: [Attachment], of message: Message) async {

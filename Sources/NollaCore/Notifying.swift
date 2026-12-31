@@ -57,7 +57,8 @@ extension MailService {
         func settle(_ message: Message, _ notice: Notice) async {
             left.removeAll { $0.id == message.id }
             // Meanwhile it can have been read, or a rule has archived it.
-            let isGone = (try? await database.unread(among: [message.id], account: message.accountId))?.isEmpty == true
+            // In a task of its own, since the database refuses to read in one that was cancelled.
+            let isGone = await Task { (try? await database.unread(among: [message.id], account: message.accountId))?.isEmpty == true }.value
             // The app can have slept since the answer. Then the system has told of it, and once more would be too much.
             if .now < end + 1 { await settled(message, isGone ? (.off, nil) : notice) }
         }

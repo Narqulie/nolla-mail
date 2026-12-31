@@ -89,8 +89,26 @@ import Testing
         #expect(try await self.waiting().isEmpty)
         #expect(try await bring(("3", "quiet", ""), ("4", "loud", ""), ("5", "new", "")) == ["4", "5"])
         let waiting = try await waiting()
-        #expect(waiting.map(\.targets) == [["3"]] && waiting.map(\.change) == [.archive])
+        #expect(waiting.map(\.targets) == [["3"], ["3"]] && waiting.map(\.change) == [.archive, .label(id: "L", present: true)])
         #expect(try await db.message(anyOf: ["3"], account: "a")?.inbox == false)
+        // Muted mail that was put back in the inbox, on a device that sees all of it for the first time.
+        #expect(try await bring(("6", "back", "\"L\""), ("7", "back", "\"L\"")).count == 2)
+        #expect(try await self.waiting().count == 2)
+    }
+
+    @Test func mailOutOfSpamIsUnmuted() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db),
+                           accounts: [.init(account: account, labels: [MailLabel(id: "L", name: "muted conversations", type: "user")], splits: [], preferences: .init())])
+        let json = #"{"kind":"message_patch","key":{"accountId":"a","messageId":"1"},"reference":{"conversationId":"t"},"fields":{"receivedAtMs":1,"roles":["spam"],"labelIds":["L"]}}"#
+        try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: "a", in: $0) }
+        let window = WindowModel(app: app)
+        window.place = .mailbox(.spam)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.selection = Set(window.threads.map(\.id))
+        window.run(.moveToInbox)
+        #expect(try await changes(2).map(\.change).last == .label(id: "L", present: false))
     }
 
     @Test func mutingLabelsAndArchivesAndTheInboxUnmutes() async throws {

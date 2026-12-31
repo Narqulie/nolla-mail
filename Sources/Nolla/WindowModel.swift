@@ -454,7 +454,6 @@ final class WindowModel {
             self.keep = nil
             observe()
         }
-        if opensSelection { readSoon() }
     }
 
     /// Marks the open conversation as read, unless it is left at once.
@@ -502,7 +501,7 @@ final class WindowModel {
             let trash = messages.filter(\.trash), spam = messages.filter(\.spam)
             if !trash.isEmpty { leave(.restore, trash, "Restored", then: [Step(.unarchive, trash.filter { !$0.sent })] + unmuting(threads)) } else if !spam.isEmpty {
                 // The server takes the whole conversation out of spam and into the inbox, the user's own replies too.
-                leave(.spam(false), spam, "Not spam", then: [Step(.archive, spam.filter(\.sent))])
+                leave(.spam(false), spam, "Not spam", then: [Step(.archive, spam.filter(\.sent))] + unmuting(threads))
             } else {
                 let mail = messages.filter { !$0.inbox && !$0.sent && !$0.draft }
                 if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox", then: unmuting(threads)) }
@@ -790,7 +789,7 @@ final class WindowModel {
     }
 
     private func id(of label: String, account: String) -> String? {
-        app.accounts.first { $0.id == account }?.labels.first { $0.name == label }?.id
+        app.accounts.first { $0.id == account }?.labels.first { $0.name.localizedCaseInsensitiveCompare(label) == .orderedSame }?.id
     }
 }
 

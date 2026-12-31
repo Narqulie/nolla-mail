@@ -7,20 +7,23 @@ struct UnreadWidget: Widget {
         StaticConfiguration(kind: "unread", provider: Provider()) { UnreadView(mail: $0.mail) }
             .configurationDisplayName("Unread Mail")
             .description("How much is unread in your inbox, and the newest of it.")
-            .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+            // On the lock screen only the number, since anyone can read it there.
+            .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryInline])
     }
 }
 
 nonisolated private struct Entry: TimelineEntry { var date = Date.now, mail: WidgetMail }
 
-/// The app says when there is something new, so there is never more than one entry.
+/// The app says when there is something new. At midnight the times of the day before turn into dates.
 nonisolated private struct Provider: TimelineProvider {
     private static let example = WidgetMail(isSignedIn: true, unread: 3, items: [
         .init(id: "1", account: "", sender: "Aino Virtanen", subject: "Lunch on Thursday", date: .now), .init(id: "2", account: "", sender: "Ville Niemi", subject: "Firewood", date: .now - 3600),
         .init(id: "3", account: "", sender: "Library", subject: "Your loan is due", date: .now - 7200)])
     func placeholder(in context: Context) -> Entry { Entry(mail: Self.example) }
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) { completion(Entry(mail: context.isPreview ? Self.example : .load())) }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) { completion(Timeline(entries: [Entry(mail: .load())], policy: .never)) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) { 
+        completion(Timeline(entries: [Entry(mail: .load())], policy: .after(Calendar.current.startOfDay(for: .now + 86_400))))
+    }
 }
 
 private struct UnreadView: View {
@@ -52,14 +55,6 @@ private struct UnreadView: View {
                     number.font(.system(.title2, design: .rounded, weight: .bold))
                 }
             }.accessibilityElement(children: .ignore).accessibilityLabel(label)
-        case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 0) {
-                Text(label).font(.headline).widgetAccentable()
-                if let first = mail.items.first {
-                    Text(first.sender).lineLimit(1).privacySensitive()
-                    Text(first.subject).lineLimit(1).foregroundStyle(.secondary).privacySensitive()
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
         case .systemMedium:
             HStack(alignment: .top, spacing: 16) {
                 count.frame(width: 84, alignment: .leading)

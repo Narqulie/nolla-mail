@@ -131,6 +131,7 @@ final class AppModel {
                 Task { [weak self] in
                     do {
                         for try await accounts in database.accounts().values(in: database.pool) {
+                            guard !Task.isCancelled else { return }
                             let gone = Set(self?.accounts.map(\.id) ?? []).subtracting(accounts.map(\.id))
                             if !gone.isEmpty { Spotlight.forget(gone) }
                             self?.accounts = accounts
@@ -386,9 +387,11 @@ final class AppModel {
         guard let database = service?.database else { return }
         badgeTask?.cancel()
         let all = ListQuery(parts: Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, Filter.mailbox(.inbox)) }))
+        #if os(iOS)
         let unread = ListQuery(parts: all.parts.mapValues { .all([$0, .read(false)]) })
         widgetTask?.cancel()
         widgetTask = Task { do { for try await threads in database.threads(unread, limit: 3).values(in: database.pool) { Platform.showUnread(threads) } } catch {} }
+        #endif
         badgeTask = Task {
             do {
                 for try await counts in database.unreadCounts(["all": all]).values(in: database.pool) {
