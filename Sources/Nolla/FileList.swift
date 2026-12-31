@@ -34,7 +34,8 @@ struct FileList: View {
             }
             .topBar {
                 HStack(spacing: 10) {
-                    TextField("Name, sender or subject", text: $text).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    TextField("Name, sender or subject", text: $text).textFieldStyle(.plain).autocorrectionDisabled()
+                        .padding(.horizontal, 12).padding(.vertical, 8).background(.quaternary.opacity(0.6), in: .capsule)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
@@ -71,7 +72,7 @@ struct FileList: View {
                 }.contentShape(.rect)
             }.disabled(opener.isBusy(item.file, message))
             Button("Show Conversation", systemImage: "envelope") { model.show(threadOf: message) }
-                .labelStyle(.iconOnly).foregroundStyle(.tint).help("Show the conversation")
+                .labelStyle(.iconOnly).foregroundStyle(.tint).padding(12).contentShape(.rect).padding(-12).help("Show the conversation")
         }
         .buttonStyle(.plain).padding(.vertical, 4)
         .contextMenu {
