@@ -209,7 +209,7 @@ struct TabStrip: View {
     private func strip(showsNew: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 2) {
+                HStack(spacing: 6) {
                     ForEach(model.tabs, id: \.self) { name in
                         let open = name == model.openTab
                         let count = model.unread[name] ?? 0
@@ -221,7 +221,9 @@ struct TabStrip: View {
                             .font(.callout)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             // One piece of glass for the whole strip. It slides to the open tab.
-                            .background { if open { Capsule().fill(.clear).pane(.capsule, glass: true).matchedGeometryEffect(id: "open", in: glass) } }
+                            // The others are faint, and one that is cut off at the edge shows that there are more.
+                            .background { if !open { Capsule().fill(.quaternary.opacity(0.45)) } }
+                            .background { if open { Capsule().fill(.tint.opacity(0.18)).pane(.capsule, glass: true).matchedGeometryEffect(id: "open", in: glass) } }
                             // The strip takes a tap over its whole height.
                             .padding(.vertical, 7).contentShape(.rect)
                         }
@@ -233,6 +235,7 @@ struct TabStrip: View {
                         .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect).help("New Tab") }
                 }
                 .padding(.horizontal, 10)
+                .withoutBounce()
                 .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.openTab)
             }
             .scrollIndicators(.never)
@@ -244,12 +247,12 @@ struct TabStrip: View {
                 // The button and the plus differ by four points in width. Without them the strip could change back and forth.
                 overflows = new.over + (overflows ? 4 : 0) > 1
             }
-            // Fades where there is more, so that no name is cut in the middle.
+            // Fades where there is more. The chip at the edge stays visible, so that it shows.
             .mask {
                 HStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(hidden.before > 1 ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 36)
+                    LinearGradient(colors: [.black.opacity(hidden.before > 1 ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 22)
                     Color.black
-                    LinearGradient(colors: [.black, .black.opacity(hidden.after > 1 ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 36)
+                    LinearGradient(colors: [.black, .black.opacity(hidden.after > 1 ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 22)
                 }
             }
             .confirmationDialog("Delete the tab \(deleting ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { name in

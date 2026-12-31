@@ -136,12 +136,16 @@ extension View {
             // to refresh, so the list keeps its own sign.
             ScrollView(.horizontal) {}.frame(height: 1).padding(.top, 1).accessibilityHidden(true)
             bar()
-            mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black }.ignoresSafeArea(edges: .bottom) }
+            // Only the list. The tabs are a scroll view too, and would be pulled down with a refresh sign of their own.
+            refreshable { await AppModel.shared.service?.catchUp(within: 15) }
+                .mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 10); Color.black }.ignoresSafeArea(edges: .bottom) }
                 .padding(.top, 1)
         }
         // The tabs are a scroll view under the title and have a blur of their own.
         .scrollEdgeEffectHidden(true, for: .top)
     }
+    /// Goes on what a scroll view scrolls: it stops at its ends and moves in no other direction.
+    func withoutBounce() -> some View { background(BounceStopper()) }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.top, 12).padding(.horizontal, 8)
@@ -159,4 +163,22 @@ extension WindowModel {
     func focusList() {
         Task { if opened == nil, panel == nil { selection = [] } }
     }
+}
+
+/// SwiftUI can only take the bounce from a scroll view that has nothing to scroll.
+private struct BounceStopper: UIViewRepresentable {
+    final class Finder: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let parent = view, !(parent is UIScrollView) { view = parent.superview }
+            (view as? UIScrollView)?.bounces = false
+        }
+    }
+    func makeUIView(context: Context) -> Finder {
+        let finder = Finder()
+        finder.isUserInteractionEnabled = false
+        return finder
+    }
+    func updateUIView(_ view: Finder, context: Context) {}
 }

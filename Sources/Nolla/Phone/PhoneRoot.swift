@@ -224,7 +224,6 @@ private struct PhoneList: View {
         }
         .washed()
         .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
-        .refreshable { await app.service?.catchUp(within: 15) }
         .navigationTitle(model.title)
         .navigationSubtitle(status)
         .navigationBarTitleDisplayMode(.inline)

@@ -107,6 +107,8 @@ extension View {
     func topBar(@ViewBuilder _ bar: () -> some View) -> some View { modifier(TopBar(bar: bar())) }
     /// Keeps a conversation out from under the toolbar when that is clear.
     func belowToolbar() -> some View { modifier(BelowToolbar()) }
+    /// The Mac's scroll views only move where there is something to scroll.
+    func withoutBounce() -> some View { self }
     /// What a popover shows. An iPhone shows it as a sheet.
     func panel(width: CGFloat) -> some View { frame(width: width, alignment: .leading) }
 }
