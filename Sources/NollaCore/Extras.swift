@@ -108,14 +108,28 @@ extension MailService {
     }
 
     /// Whether new mail from the sender skips the inbox.
-    public func isAutoArchived(_ email: String, account: String) async throws -> Bool {
-        struct Stats: Decodable {
-            var searchedSenderStatus: String?
+    /// A sender counts as auto-archived by the server's own note, or by a filter in the mailbox, as in the web app.
+    private struct SenderStats: Decodable {
+        struct Sender: Decodable {
+            struct Filter: Decodable {}
+            var name: String
+            var autoArchived: Filter?
         }
-        let stats: Stats = try await server.get("/api/user/stats/newsletters", account: account, query: [
-            "search": email, "orderBy": "emails", "orderDirection": "desc", "includeMissingUnsubscribe": "true", "types": "", "limit": "1",
+        var newsletters: [Sender]?
+        var searchedSenderStatus: String?
+    }
+
+    public func isAutoArchived(_ email: String, account: String) async throws -> Bool {
+        let stats: SenderStats = try await server.get("/api/user/stats/newsletters", account: account, query: [
+            "search": email, "orderBy": "emails", "orderDirection": "desc", "includeMissingUnsubscribe": "true", "types": "", "limit": "10",
         ])
-        return stats.searchedSenderStatus == "AUTO_ARCHIVED"
+        return stats.searchedSenderStatus == "AUTO_ARCHIVED" || stats.newsletters?.contains { $0.autoArchived != nil && $0.name.lowercased() == email.lowercased() } == true
+    }
+
+    /// The auto-archived senders the server has mail from in its statistics, which can lack some.
+    public func autoArchivedSenders(account: String) async throws -> [String] {
+        let stats: SenderStats = try await server.get("/api/user/stats/newsletters", account: account, query: ["filters": "autoArchived", "includeMissingUnsubscribe": "true", "types": ""])
+        return (stats.newsletters ?? []).map(\.name)
     }
 
     public func setAutoArchive(_ on: Bool, for email: String, account: String) async throws {

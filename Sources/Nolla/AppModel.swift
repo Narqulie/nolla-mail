@@ -212,6 +212,7 @@ final class AppModel {
         startProblem = nil
         undoStack = []
         undoTitle = nil
+        autoArchived = [:]
         Platform.setBadge(0)
         if erase {
             // An open message could otherwise store its text again behind the erasing.
@@ -291,7 +292,17 @@ final class AppModel {
     func refreshSettings() {
         guard let service, settingsRead < .now - 300 else { return }
         settingsRead = .now
-        Task { do { try await service.refreshSettings() } catch { settingsRead = .now - 240 } }
+        Task {
+            do { try await service.refreshSettings() } catch { settingsRead = .now - 240 }
+            // A menu in the list is drawn once, so what it says has to be known before.
+            for account in accounts where !account.account.disconnected {
+                let asked = Date.now
+                for email in (try? await service.autoArchivedSenders(account: account.id)) ?? [] {
+                    let sender = Sender(account: account.id, email: email.lowercased())
+                    if self.service === service, autoArchived[sender].map({ $0.asked < asked }) != false { autoArchived[sender] = (true, asked) }
+                }
+            }
+        }
     }
 
     func send(_ mail: OutgoingMail, account: String, reopen: @escaping () -> Void) async throws {
@@ -382,6 +393,34 @@ final class AppModel {
             UNNotificationAction(identifier: always, title: "Always Notify About This Sender", icon: .init(systemImageName: "bell")),
         ], intentIdentifiers: [])
     }
+
+    // MARK: Auto-archived senders
+
+    private struct Sender: Hashable { var account, email: String }
+    private var autoArchived: [Sender: (on: Bool, asked: Date)] = [:]
+    @ObservationIgnored private var asking: [Sender: Task<Bool, any Error>] = [:]
+
+    /// Nil when the server has not been asked.
+    func isAutoArchived(_ message: Message) -> Bool? { autoArchived[Self.sender(of: message)]?.on }
+
+    /// Asks the server, unless it did so a short while ago. The web app can change it too.
+    @discardableResult
+    func learnAutoArchive(_ message: Message) async throws -> Bool {
+        let sender = Self.sender(of: message)
+        if let known = autoArchived[sender], known.asked.timeIntervalSinceNow > -600 { return known.on }
+        guard let service else { throw MailError.signedOut }
+        let asked = Date.now, task = asking[sender] ?? Task { try await service.isAutoArchived(sender.email, account: sender.account) }
+        asking[sender] = task
+        defer { asking[sender] = nil }
+        let on = try await task.value
+        // The user can have changed it meanwhile.
+        if let known = autoArchived[sender], known.asked > asked { return known.on }
+        autoArchived[sender] = (on, asked)
+        return on
+    }
+
+    func noteAutoArchive(_ on: Bool, _ email: String, account: String) { autoArchived[Sender(account: account, email: email.lowercased())] = (on, .now) }
+    private static func sender(of message: Message) -> Sender { Sender(account: message.accountId, email: Address(message.sender).email.lowercased()) }
 
     private func observeBadge() {
         guard let database = service?.database else { return }

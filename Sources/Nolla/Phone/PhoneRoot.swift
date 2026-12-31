@@ -308,7 +308,10 @@ private struct PhoneThread: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.openThread, initial: true) { if let open = model.openThread { thread = open } }
-        .task(id: thread?.id) { model.readSoon() }
+        .task(id: thread?.id) {
+            model.readSoon()
+            await model.learnSender()
+        }
         .overlay(alignment: .bottom) { ToastView() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

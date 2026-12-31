@@ -64,7 +64,10 @@ struct MailWindow: View {
         }
         .onDisappear { model.stop() }
         // Also one that has to be read from the database first.
-        .task(id: model.openThread?.id) { model.readSoon() }
+        .task(id: model.openThread?.id) {
+            model.readSoon()
+            await model.learnSender()
+        }
         // Tabs and labels arrive after the first sync, and change in the web app.
         .onChange(of: app.accounts) {
             model.observe()

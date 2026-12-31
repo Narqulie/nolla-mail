@@ -80,7 +80,7 @@ Single keys work whenever you are not typing. The Command shortcuts are the ones
 | Labels | L | |
 | Move | V | |
 | Unsubscribe or block | ⇧U | |
-| Auto-archive the sender, on or off | ⇧E | |
+| Auto-archive the sender, or stop it | ⇧E | |
 | Open or close a bundle | Return | |
 | Translate, show the original | ⇧T | |
 | Print | | ⌘P |

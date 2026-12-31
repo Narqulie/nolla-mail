@@ -154,6 +154,64 @@ import Testing
         for try await files in db.files(accounts: ["b"]).values(in: db.pool) { #expect(files.isEmpty); break }
     }
 
+    /// The command says what it will do, does that, and does not ask the server again.
+    @Test(arguments: [true, false]) func autoArchiveSaysWhatItDoes(before: Bool) async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in
+            path.hasSuffix("newsletters") ? (200, before ? #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"# : "{}") : path.hasSuffix("status") ? (200, "{}") : nil
+        }, database: db), accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <News\(at("shop"))>")
+        let window = WindowModel(app: app, opensSelection: false)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let start = "Auto-Archive Sender", stop = "Stop Auto-Archiving Sender"
+        window.open(window.threads[0].id)
+        #expect(window.title(of: .autoArchive) == start)
+        await window.learnSender()
+        #expect(window.title(of: .autoArchive) == (before ? stop : start))
+        window.run(.autoArchive)
+        for _ in 0..<100 where window.title(of: .autoArchive) == (before ? stop : start) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.title(of: .autoArchive) == (before ? start : stop))
+        await window.learnSender()
+        #expect(StubServer.requests(host).count { $0.hasSuffix("newsletters") } == 1 && StubServer.requests(host).count { $0.hasSuffix("status") } == 1)
+    }
+
+    /// The menu of a row in the list has no time to ask.
+    @Test func autoArchivedSendersAreKnownBeforeAMenuOpens() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let filtered = #"{"newsletters":[{"name":"news\#(at("shop"))","autoArchived":{"id":"f"}},{"name":"more\#(at("shop"))"}]}"#
+        let service = MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, filtered) : nil }, database: db)
+        // A filter in the mailbox counts too, and only for the sender asked about.
+        #expect(try await service.isAutoArchived("News\(at("shop"))", account: "a"))
+        #expect(try await !service.isAutoArchived("more\(at("shop"))", account: "a"))
+        let app = AppModel(service: service, accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        app.refreshSettings()
+        let row = Set(window.threads.map(\.id))
+        for _ in 0..<100 where window.title(of: .autoArchive, for: row) == "Auto-Archive Sender" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.title(of: .autoArchive, for: row) == "Stop Auto-Archiving Sender")
+    }
+
+    /// Used before the server has answered, it only ever does what it says, and has nothing to undo when that was so already.
+    @Test func autoArchiveOfAnUnknownSenderNeverStopsIt() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"#) : nil }, database: db),
+                           accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.selection = Set(window.threads.map(\.id))
+        window.run(.autoArchive)
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasSuffix("already.") == true && app.undoTitle == nil)
+        #expect(window.title(of: .autoArchive) == "Stop Auto-Archiving Sender")
+        #expect(!StubServer.requests(host).contains { $0.hasSuffix("status") })
+    }
+
     @Test func archivedMailCanBeSnoozedFromASearch() async throws {
         try await add("1", thread: "t1", roles: "")
         try await window(search: "newer_than:1d", select: "t1").snooze(until: .now + 3600)

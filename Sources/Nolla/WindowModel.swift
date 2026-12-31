@@ -558,6 +558,9 @@ final class WindowModel {
     func title(of action: MailAction) -> String { title(of: action, for: selection) }
 
     func title(of action: MailAction, for ids: Set<ThreadID>) -> String {
+        if action == .autoArchive, let message = incoming(in: rows.filter { ids.contains($0.id) }.flatMap(\.threads) + (ids == selection ? selectedThreads : [])) {
+            return app.isAutoArchived(message) == true ? "Stop Auto-Archiving Sender" : action.title
+        }
         if action == .translate, let thread = openThread, translations[thread.id] != nil { return "Show Original" }
         guard !ids.isEmpty, [.toggleRead, .toggleStar, .mute].contains(action) else { return action.title }
         let picked = rows.filter { ids.contains($0.id) }.flatMap(\.threads)
@@ -724,8 +727,9 @@ final class WindowModel {
     // MARK: Senders
 
     /// The newest mail of the sender the selection is about, or nil when it is about several.
-    private var incoming: Message? {
-        let all = selectedThreads.compactMap { $0.messages.last { !$0.sent && !$0.draft } }
+    private var incoming: Message? { incoming(in: selectedThreads) }
+    private func incoming(in threads: [ThreadSummary]) -> Message? {
+        let all = threads.compactMap { $0.messages.last { !$0.sent && !$0.draft } }
         return Set(all.map { Address($0.sender).email.lowercased() }).count == 1 ? all.first : nil
     }
 
@@ -768,11 +772,31 @@ final class WindowModel {
     }
 
     private func toggleAutoArchive() {
-        guard let service = app.service, let message = incoming else { return Platform.refuse() }
+        guard let message = incoming else { return Platform.refuse() }
         let address = Address(message.sender)
+        // What the menu says is what happens, also when the server answers in between.
+        let on = app.isAutoArchived(message) != true, isKnown = app.isAutoArchived(message) != nil
         Task {
-            do { setAutoArchive(!(try await service.isAutoArchived(address.email, account: message.accountId)), address, account: message.accountId) } catch { app.show(error) }
+            do {
+                if !isKnown, try await app.learnAutoArchive(message) { return app.show(Toast(text: "New mail from \(address.display) skips the inbox already.")) }
+                setAutoArchive(on, address, account: message.accountId)
+            } catch { app.show(error) }
         }
+    }
+
+    /// The same for conversations that a menu is opened on.
+    func learnSender(of ids: Set<ThreadID>) {
+        guard let message = incoming(in: rows.filter { ids.contains($0.id) }.flatMap(\.threads)), app.isAutoArchived(message) == nil else { return }
+        Task { _ = try? await app.learnAutoArchive(message) }
+    }
+
+    /// Finds out whether the sender of the open conversation is auto-archived, for the name of the command.
+    func learnSender() async {
+        // Passing over a conversation with the arrow keys asks nothing.
+        if opensSelection { try? await Task.sleep(for: .milliseconds(600)) }
+        guard !Task.isCancelled, openThread != nil, let message = incoming else { return }
+        // Without an answer the command keeps its usual name, and asks again when it is used.
+        _ = try? await app.learnAutoArchive(message)
     }
 
     private func setAutoArchive(_ on: Bool, _ address: Address, account: String) {
@@ -780,9 +804,13 @@ final class WindowModel {
         Task {
             do {
                 try await service.setAutoArchive(on, for: address.email, account: account)
+                app.noteAutoArchive(on, address.email, account: account)
                 app.pushUndo(toast: on ? "New mail from \(address.display) skips the inbox" : "New mail from \(address.display) stays in the inbox",
-                             name: on ? "Auto-Archive" : "Stop Auto-Archive") {
-                    do { try await service.setAutoArchive(!on, for: address.email, account: account) } catch { AppModel.shared.show(error) }
+                             name: on ? "Auto-Archive" : "Stop Auto-Archive") { [app] in
+                    do {
+                        try await service.setAutoArchive(!on, for: address.email, account: account)
+                        app.noteAutoArchive(!on, address.email, account: account)
+                    } catch { app.show(error) }
                 }
             } catch { app.show(error) }
         }
@@ -824,7 +852,7 @@ enum MailAction: CaseIterable {
         case .label: "Labels…"
         case .move: "Move…"
         case .unsubscribe: "Unsubscribe or Block…"
-        case .autoArchive: "Auto-Archive Sender On or Off"
+        case .autoArchive: "Auto-Archive Sender"
         case .translate: "Translate"
         case .find: "Find in Conversation"
         case .print: "Print…"
