@@ -766,7 +766,9 @@ final class WindowModel {
     func block(_ prompt: SenderPrompt, archive: Bool) {
         Task {
             // Where a filter does it already, a second one could not be taken away again without the first.
-            if (try? await app.learnAutoArchive(prompt.message)) == .filter { sayFilter(prompt.address) } else { setAutoArchive(true, prompt.address, account: prompt.message.accountId) }
+            do {
+                if try await app.learnAutoArchive(prompt.message) == .filter { sayFilter(prompt.address) } else { setAutoArchive(true, prompt.address, account: prompt.message.accountId) }
+            } catch { app.show(error) }
             if archive { await archiveAll(from: prompt) }
         }
     }

@@ -112,6 +112,8 @@ A debug build has a bundle id of its own, `com.narqulie.nolla.debug`, so its set
 
 A build signed with an Apple Development certificate is not notarized. Put into `/Applications` over the copy from Homebrew, it does not start until you answer macOS, which asks whether to open it. The question can stand behind other windows, and Nolla shows nothing until then.
 
+`scripts/check-server.sh` does all of this by itself for the newest published Inbox Zero, with the `main` branch of this repository. It says `OK:` or `ALERT:`, and nothing is left running. Run it before a server is updated.
+
 The stack does not decode non-English subjects and file names the way Gmail does, so they look garbled there.
 
 ## Release

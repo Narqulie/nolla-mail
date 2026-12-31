@@ -100,12 +100,13 @@ public actor Engine {
     /// Whether the user's changes have gone out and new mail has been asked for since the last wake.
     var isCaughtUp: Bool {
         get async {
-            let id = account
+            // During a rest nobody can ask about held mail, so it is not waited for.
+            let id = account, canAsk = restUntil <= now() && secondsUntilAffordable(Self.pageSize * Self.unitsPerMessage + 5) == 0
             let waiting = try? await database.pool.read { db in
                 try Bool.fetchOne(db, sql: """
                     SELECT EXISTS (SELECT 1 FROM operation WHERE accountId = ? AND accepted = 0 AND nextAttemptAt <= ?)
-                        OR EXISTS (SELECT 1 FROM heldMail JOIN message ON pk = messagePk WHERE accountId = ?)
-                    """, arguments: [id, MailDatabase.nowMs, id])
+                        OR EXISTS (SELECT 1 FROM heldMail JOIN message ON pk = messagePk WHERE accountId = ? AND ?)
+                    """, arguments: [id, MailDatabase.nowMs, id, canAsk])
             }
             return waiting == false && (!nextCheck.isEmpty || restUntil > now()) && !woken
         }
@@ -572,6 +573,9 @@ public actor Engine {
             // Without an answer the mail stays in the inbox, where the user sees it.
             default: labels = []
             }
+        } catch let error as URLError where error.code == .timedOut {
+            // A conversation that is too long for the server to read in time would be next again and again.
+            labels = []
         }
         refusedThread = nil
         let known = labels

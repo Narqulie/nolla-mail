@@ -430,7 +430,7 @@ private final class Events: @unchecked Sendable {
     }
 
     /// What the server says of a conversation that still looks muted here: that it is, that it was unmuted elsewhere, or nothing.
-    enum Verdict: CaseIterable { case muted, unmuted, busy, broken }
+    enum Verdict: CaseIterable { case muted, unmuted, busy, broken, silent }
 
     /// The device can have been away, have started again, or read the inbox before the folder where the label was taken off.
     @Test(arguments: Verdict.allCases, [true, false]) func aReplyIsArchivedOnlyWhenTheServerSaysMuted(verdict: Verdict, afterRestart: Bool) async throws {
@@ -449,6 +449,7 @@ private final class Events: @unchecked Sendable {
                 switch verdict {
                 case .busy: return (429, Self.throttled)
                 case .broken: return (500, "")
+                case .silent: return (URLError.Code.timedOut.rawValue, "")
                 case .muted, .unmuted: return (200, #"{"status":"page","page":{"changes":[\#(old(verdict == .muted ? #""L""# : "")),\#(reply)],"nextPage":null}}"#)
                 }
             }

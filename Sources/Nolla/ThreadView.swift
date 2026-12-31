@@ -13,6 +13,7 @@ struct ThreadView: View {
     @State private var rules: [String: [RuleRun]] = [:]
     @Environment(\.theme) private var theme
 
+    private struct FindStep: Equatable { var message: String?, count: Int }
     private struct Reading: Equatable { var isOpen: Bool, messages: [String], translation: [String: String]? }
 
     /// Lets the finder know what each message says, from the top.
@@ -79,13 +80,14 @@ struct ThreadView: View {
                 model.hoveredLink = ""
                 finder.close()
             }
-            // The user can have closed the message that the next hit is in.
-            .onChange(of: finder.steps) { if let message = finder.current?.message { expanded.insert(message) } }
-            .onChange(of: finder.current?.message) { _, message in
+            // With the steps, since the user can have closed the message that the next hit is in.
+            .onChange(of: FindStep(message: finder.current?.message, count: finder.steps)) { _, step in
                 guard finder.isOpen else { return openedToFind = nil }
-                if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
-                openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
-                if let message { expanded.insert(message) }
+                if let old = openedToFind, old != step.message {
+                    expanded.remove(old)
+                    openedToFind = nil
+                }
+                if let message = step.message, expanded.insert(message).inserted { openedToFind = message }
             }
             .onChange(of: translation?.texts) { finder.forget() }
             .onChange(of: thread.messages.map(\.id), initial: true) { finder.messages = thread.messages.map(\.id) }
