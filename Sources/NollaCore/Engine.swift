@@ -573,6 +573,7 @@ public actor Engine {
             default: labels = []
             }
         }
+        refusedThread = nil
         let known = labels
         let left = try await database.pool.write { db in try database.settle(threadId, labels: known, account: id, in: db) }
         // The first listing can bring held mail too, which is no news.
