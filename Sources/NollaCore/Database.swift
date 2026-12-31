@@ -525,6 +525,7 @@ public final class MailDatabase: Sendable {
         }
         try refresh(touched, account: account, in: db)
         guard !new.isEmpty else { return [] }
+        try archiveMuted(new, account: account, in: db)
         return try SQLRequest<Message>("""
             SELECT * FROM message WHERE accountId = \(account) AND id IN \(Array(new)) AND inbox = 1 AND read = 0 AND hidden = 0
             ORDER BY receivedAt

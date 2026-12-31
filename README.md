@@ -76,6 +76,7 @@ Single keys work whenever you are not typing. The Command shortcuts are the ones
 | Read or unread | U | ⇧⌘U |
 | Star | S | ⇧⌘L |
 | Snooze | H | |
+| Mute or unmute a conversation | M | |
 | Labels | L | |
 | Move | V | |
 | Unsubscribe or block | ⇧U | |

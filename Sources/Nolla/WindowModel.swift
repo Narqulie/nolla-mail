@@ -475,10 +475,10 @@ final class WindowModel {
         let threads = selectedThreads
         let messages = threads.flatMap(\.messages)
         let count = threads.count == 1 ? "" : " \(threads.count) conversations"
-        func leave(_ change: Change, _ targets: [Message], _ title: String, then next: Step? = nil) {
+        func leave(_ change: Change, _ targets: [Message], _ title: String, then next: [Step] = []) {
             guard !targets.isEmpty else { return }
             advance()
-            app.perform([Step(change, targets)] + (next.map { [$0] } ?? []), toast: title + count, name: change.name)
+            app.perform([Step(change, targets)] + next, toast: title + count, name: change.name)
         }
         switch action {
         case .archive where threads.isEmpty, .moveToInbox where threads.isEmpty: break
@@ -487,12 +487,12 @@ final class WindowModel {
             if inbox.isEmpty { app.show(Toast(text: "Already archived.")) } else { leave(.archive, inbox, "Archived") }
         case .moveToInbox:
             let trash = messages.filter(\.trash), spam = messages.filter(\.spam)
-            if !trash.isEmpty { leave(.restore, trash, "Restored", then: Step(.unarchive, trash.filter { !$0.sent })) } else if !spam.isEmpty {
+            if !trash.isEmpty { leave(.restore, trash, "Restored", then: [Step(.unarchive, trash.filter { !$0.sent })] + unmuting(threads)) } else if !spam.isEmpty {
                 // The server takes the whole conversation out of spam and into the inbox, the user's own replies too.
-                leave(.spam(false), spam, "Not spam", then: Step(.archive, spam.filter(\.sent)))
+                leave(.spam(false), spam, "Not spam", then: [Step(.archive, spam.filter(\.sent))])
             } else {
                 let mail = messages.filter { !$0.inbox && !$0.sent && !$0.draft }
-                if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox") }
+                if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox", then: unmuting(threads)) }
             }
         case .trash:
             let mail = messages.filter { !$0.trash && !$0.draft }
@@ -510,6 +510,7 @@ final class WindowModel {
                 app.perform(.starred(true), on: threads.filter { !$0.starred }.map(\.newest))
             } else { app.perform(.starred(false), on: messages.filter(\.starred)) }
         case .snooze: if !threads.isEmpty { panel = .snooze }
+        case .mute: toggleMute()
         case .label: if !threads.isEmpty { panel = .labels }
         case .move: if !threads.isEmpty { panel = .move }
         case .unsubscribe: askUnsubscribe()
@@ -546,8 +547,9 @@ final class WindowModel {
 
     func title(of action: MailAction, for ids: Set<ThreadID>) -> String {
         if action == .translate, let thread = openThread, translations[thread.id] != nil { return "Show Original" }
-        guard !ids.isEmpty, action == .toggleRead || action == .toggleStar else { return action.title }
+        guard !ids.isEmpty, [.toggleRead, .toggleStar, .mute].contains(action) else { return action.title }
         let picked = rows.filter { ids.contains($0.id) }.flatMap(\.threads)
+        if action == .mute { return !picked.isEmpty && picked.allSatisfy(isMuted) ? "Unmute" : "Mute" }
         if action == .toggleRead { return picked.contains(where: \.unread) ? "Mark as Read" : "Mark as Unread" }
         return picked.contains { !$0.starred } ? "Add Star" : "Remove Star"
     }
@@ -562,6 +564,42 @@ final class WindowModel {
         advance()
         app.perform(.snooze(untilMs: Int64(date.timeIntervalSince1970 * 1000)), on: messages,
                     title: "Snoozed until \(date.formatted(.dateTime.weekday().hour().minute()))")
+    }
+
+    // MARK: Muting
+
+    /// New mail of a muted conversation goes past the inbox, on every device: the label says which conversations are.
+    func isMuted(_ thread: ThreadSummary) -> Bool {
+        id(of: MailDatabase.mutedLabel, account: thread.id.accountId).map(thread.labelIds.contains) ?? false
+    }
+
+    private func unmuting(_ threads: [ThreadSummary]) -> [Step] {
+        Dictionary(grouping: threads.filter(isMuted), by: \.id.accountId).compactMap { account, threads in
+            id(of: MailDatabase.mutedLabel, account: account).map { Step(.label(id: $0, present: false), threads.flatMap(\.messages).filter { !$0.draft }) }
+        }
+    }
+
+    private func toggleMute() {
+        let threads = selectedThreads, count = threads.count == 1 ? "" : " \(threads.count) conversations"
+        guard !threads.isEmpty, let service = app.service else { return }
+        if threads.allSatisfy(isMuted) { return app.perform(unmuting(threads), toast: "Unmuted\(count)", name: "Unmute") }
+        let messages = Dictionary(grouping: threads.flatMap(\.messages).filter { !$0.draft }, by: \.accountId)
+        if threads.contains(where: { $0.messages.contains(where: \.inbox) }) { advance() }
+        Task {
+            do {
+                var steps: [Step] = []
+                for (account, messages) in messages {
+                    var label = id(of: MailDatabase.mutedLabel, account: account)
+                    if label == nil {
+                        try await service.createLabel(MailDatabase.mutedLabel, account: account)
+                        label = try await service.labelId(MailDatabase.mutedLabel, account: account)
+                    }
+                    guard let label else { throw MailError.server("The server did not make the label \(MailDatabase.mutedLabel).") }
+                    steps += [Step(.label(id: label, present: true), messages), Step(.archive, messages.filter(\.inbox))]
+                }
+                app.perform(steps, toast: "Muted\(count). New replies skip the inbox.", name: "Mute")
+            } catch { app.show(error) }
+        }
     }
 
     /// The labels that all mailboxes of the selection have, so that what is done with one reaches all of it.
@@ -755,7 +793,7 @@ struct SenderPrompt: Identifiable {
 
 /// Everything the keyboard, the menu and the toolbar can do to mail. One list, so they never disagree.
 enum MailAction: CaseIterable {
-    case reply, replyAll, forward, archive, moveToInbox, trash, spam, toggleRead, toggleStar, snooze, label, move
+    case reply, replyAll, forward, archive, moveToInbox, trash, spam, toggleRead, toggleStar, snooze, mute, label, move
     case unsubscribe, autoArchive, translate, find, print, assistant, compose, search, undo
 
     var title: String {
@@ -770,6 +808,7 @@ enum MailAction: CaseIterable {
         case .toggleRead: "Mark as Read"
         case .toggleStar: "Add Star"
         case .snooze: "Snooze…"
+        case .mute: "Mute"
         case .label: "Labels…"
         case .move: "Move…"
         case .unsubscribe: "Unsubscribe or Block…"
@@ -797,6 +836,7 @@ enum MailAction: CaseIterable {
         case .toggleRead: ["u"]
         case .toggleStar: ["s"]
         case .snooze: ["h"]
+        case .mute: ["m"]
         case .label: ["l"]
         case .move: ["v"]
         case .unsubscribe: ["U"]
@@ -826,6 +866,7 @@ enum MailAction: CaseIterable {
         case .toggleRead: "envelope.badge"
         case .toggleStar: "star"
         case .snooze: "clock"
+        case .mute: "speaker.slash"
         case .label: "tag"
         case .move: "folder"
         case .unsubscribe: "bell.slash"
@@ -857,9 +898,9 @@ enum MailAction: CaseIterable {
     }
 
     static let menuGroups: [[MailAction]] = [[.reply, .replyAll, .forward], [.archive, .moveToInbox, .trash, .spam],
-                                             [.toggleRead, .toggleStar, .snooze, .label, .move], [.unsubscribe, .autoArchive, .translate]]
+                                             [.toggleRead, .toggleStar, .snooze, .mute, .label, .move], [.unsubscribe, .autoArchive, .translate]]
     /// Starts with the swipe actions, so the two offer the same things first.
     static let contextGroups: [[MailAction]] = [[.archive, .trash, .toggleRead], [.reply, .replyAll, .forward],
-                                                [.toggleStar, .moveToInbox, .spam], [.unsubscribe, .autoArchive]]
+                                                [.toggleStar, .moveToInbox, .mute, .spam], [.unsubscribe, .autoArchive]]
     var needsSelection: Bool { ![.compose, .search, .undo, .assistant].contains(self) }
 }

@@ -239,7 +239,7 @@ private struct PhoneList: View {
                         Spacer()
                     }
                     Menu("More", systemImage: "ellipsis") {
-                        ForEach([MailAction.label, .move, .toggleStar, .moveToInbox, .spam], id: \.self) { action in
+                        ForEach([MailAction.label, .move, .toggleStar, .moveToInbox, .mute, .spam], id: \.self) { action in
                             Button(model.title(of: action), systemImage: action.icon) { act(action) }
                         }
                     }
@@ -310,7 +310,7 @@ private struct PhoneThread: View {
                 Menu("More", systemImage: "ellipsis") {
                     Section { UndoButton() }
                     ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, model.leaveOrReturn == .archive ? .moveToInbox : .archive, .spam],
-                             [.unsubscribe, .autoArchive], [.find, .translate, .print]], id: \.self) { group in
+                             [.mute, .unsubscribe, .autoArchive], [.find, .translate, .print]], id: \.self) { group in
                         Section { ForEach(group, id: \.self) { button($0) } }
                     }
                 }

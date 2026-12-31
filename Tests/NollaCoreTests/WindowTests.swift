@@ -73,6 +73,51 @@ import Testing
         #expect(try await changes(2).map(\.change) == [.label(id: "only-a", present: true), .archive])
     }
 
+    /// New mail of a muted conversation never shows in the inbox, and other mail of the same moment does.
+    @Test func newMailOfAMutedConversationIsArchived() async throws {
+        try await db.setLabels([MailLabel(id: "L", name: "muted conversations", type: "user"), MailLabel(id: "O", name: "Other", type: "user")], account: "a")
+        func bring(_ messages: (id: String, thread: String, label: String)...) async throws -> [String] {
+            let changes = try messages.map { try JSONDecoder().decode(ProviderChange.self, from: Data("""
+                {"kind":"message_patch","key":{"accountId":"a","messageId":"\($0.id)"},"reference":{"conversationId":"\($0.thread)"},
+                "fields":{"read":false,"receivedAtMs":1,"roles":["inbox"],"labelIds":[\($0.label)]}}
+                """.utf8)) }
+            return try await db.pool.write { [db] in try db.apply(changes, bodies: [], account: "a", in: $0).map(\.id) }
+        }
+        _ = try await bring(("1", "quiet", ""), ("2", "loud", "\"O\""))
+        // The label comes to a message that is here already, as when another device mutes. What is in the inbox stays there.
+        #expect(try await bring(("1", "quiet", "\"L\"")).isEmpty)
+        #expect(try await self.waiting().isEmpty)
+        #expect(try await bring(("3", "quiet", ""), ("4", "loud", ""), ("5", "new", "")) == ["4", "5"])
+        let waiting = try await waiting()
+        #expect(waiting.map(\.targets) == [["3"]] && waiting.map(\.change) == [.archive])
+        #expect(try await db.message(anyOf: ["3"], account: "a")?.inbox == false)
+    }
+
+    @Test func mutingLabelsAndArchivesAndTheInboxUnmutes() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db),
+                           accounts: [.init(account: account, labels: [MailLabel(id: "L", name: MailDatabase.mutedLabel, type: "user")], splits: [], preferences: .init())])
+        try await add("1", thread: "t", roles: "")
+        try await add("2", thread: "t")
+        func window(_ place: Place) async throws -> WindowModel {
+            let window = WindowModel(app: app)
+            window.place = place
+            window.observe()
+            for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            window.selection = Set(window.threads.map(\.id))
+            return window
+        }
+        let inbox = try await window(.mailbox(.inbox))
+        #expect(inbox.title(of: .mute) == "Mute")
+        inbox.run(.mute)
+        let done = try await changes(2)
+        #expect(done.map(\.change) == [.label(id: "L", present: true), .archive] && done.map(\.targets) == [["1", "2"], ["2"]])
+        let all = try await window(.mailbox(.all))
+        #expect(all.title(of: .mute) == "Unmute")
+        all.run(.moveToInbox)
+        #expect(try await changes(4).suffix(2).map(\.change) == [.unarchive, .label(id: "L", present: false)])
+    }
+
     @Test func archivedMailCanBeSnoozedFromASearch() async throws {
         try await add("1", thread: "t1", roles: "")
         try await window(search: "newer_than:1d", select: "t1").snooze(until: .now + 3600)

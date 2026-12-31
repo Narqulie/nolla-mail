@@ -169,11 +169,7 @@ extension MailDatabase {
     /// Queues a change for messages of one account and shows it at once.
     @discardableResult
     public func enqueue(_ change: Change, messages: [String], account: String) async throws -> String {
-        let intent: [String: Any] = [
-            "kind": "metadata", "change": change.json,
-            "targets": messages.map { ["accountId": account, "messageId": $0] },
-        ]
-        return try await enqueue(change, targets: messages, intent: intent, account: account)
+        try await enqueue(change, targets: messages, intent: Self.intent(change, messages: messages, account: account), account: account)
     }
 
     @discardableResult
@@ -194,19 +190,43 @@ extension MailDatabase {
         return try await enqueue(.send, targets: mail.draftMessageIds, intent: intent, account: account, session: mail.sessionId)
     }
 
+    /// The label of conversations whose new mail stays out of the inbox. Gmail keeps "Muted" for itself and has no way in to its own mute.
+    public static let mutedLabel = "Muted Conversations"
+
+    /// Archives new mail in muted conversations, in the same write that brings it, so that it never shows in the inbox.
+    func archiveMuted(_ new: Set<String>, account: String, in db: Database) throws {
+        let muted = try SQLRequest<String>("""
+            SELECT m.id FROM message m WHERE m.accountId = \(account) AND m.id IN \(Array(new)) AND m.inbox = 1 AND EXISTS (
+                SELECT 1 FROM message o INDEXED BY message_thread JOIN messageLabel l ON l.messagePk = o.pk
+                WHERE o.accountId = m.accountId AND o.threadId = m.threadId AND l.labelId IN (
+                    SELECT json_extract(j.value, '$.id') FROM account a, json_each(a.labels) j
+                    WHERE a.id = m.accountId AND json_extract(j.value, '$.name') = \(Self.mutedLabel) COLLATE NOCASE))
+            """).fetchAll(db)
+        guard !muted.isEmpty else { return }
+        try enqueue(.archive, targets: muted, intent: Self.intent(.archive, messages: muted, account: account), account: account, in: db)
+    }
+
+    private static func intent(_ change: Change, messages: [String], account: String) -> [String: Any] {
+        ["kind": "metadata", "change": change.json, "targets": messages.map { ["accountId": account, "messageId": $0] }]
+    }
+
     private func enqueue(_ change: Change, targets: [String], intent: [String: Any], account: String, session: String? = nil) async throws -> String {
+        nonisolated(unsafe) let intent = intent
+        return try await pool.write { db in try self.enqueue(change, targets: targets, intent: intent, account: account, session: session, in: db) }
+    }
+
+    @discardableResult
+    private func enqueue(_ change: Change, targets: [String], intent: [String: Any], account: String, session: String? = nil, in db: Database) throws -> String {
         let id = UUID().uuidString.lowercased()
         let payload = Server.json([
             "key": ["accountId": account, "operationId": id],
             "session": ["accountId": account, "generation": "nolla"],
             "authority": "backend", "payloadHash": id, "intent": intent,
         ])
-        try await pool.write { db in
-            try db.execute(sql: "INSERT INTO operation (id, accountId, change, targets, payload) VALUES (?, ?, ?, ?, ?)",
-                           arguments: [id, account, try Self.encode(change), try Self.encode(targets), payload])
-            if let session { try db.execute(sql: "UPDATE keptMessage SET operationId = ? WHERE id = ?", arguments: [id, session]) }
-            try self.refresh(targets, account: account, in: db)
-        }
+        try db.execute(sql: "INSERT INTO operation (id, accountId, change, targets, payload) VALUES (?, ?, ?, ?, ?)",
+                       arguments: [id, account, try Self.encode(change), try Self.encode(targets), payload])
+        if let session { try db.execute(sql: "UPDATE keptMessage SET operationId = ? WHERE id = ?", arguments: [id, session]) }
+        try refresh(targets, account: account, in: db)
         return id
     }
 
