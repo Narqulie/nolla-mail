@@ -67,13 +67,13 @@ import Testing
 
     /// A failure and an empty answer say nothing. What notifies goes out at once, and what does not is held to the end.
     @Test(.timeLimit(.minutes(1))) func waitsUntilMailIsSorted() async throws {
-        #expect(try await told([nil, "", Self.needsAction, Self.dev]) == ["n notify Needs action", "m off Dev"])
+        #expect(try await told([nil, "", Self.needsAction, Self.dev], seconds: 8) == ["n notify Needs action", "m off Dev"])
     }
 
     /// The server writes a draft before it says that mail is to be replied to.
     @Test(.timeLimit(.minutes(1))) func aLouderRuleThatFollowsLateCounts() async throws {
         let both = Self.sorted("m", ("Dev", "APPLIED"), ("To Reply", "APPLIED"))
-        #expect(try await told([Self.dev, Self.dev, Self.dev, Self.dev, both]) == ["m notify To Reply"])
+        #expect(try await told([Self.dev, Self.dev, Self.dev, Self.dev, both], seconds: 8) == ["m notify To Reply"])
     }
 
     /// The iPhone would tell of it twice.
