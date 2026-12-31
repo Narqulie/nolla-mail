@@ -32,6 +32,8 @@ final class Finder {
     @ObservationIgnored private var moved = false
     /// Changes when the cursor should go to the field.
     private(set) var asked = 0
+    /// Changes with every step to a hit, also when there is only one.
+    private(set) var steps = 0
 
     /// Not known before the messages above it have been read.
     private var first: Hit? {
@@ -111,7 +113,7 @@ final class Finder {
     /// Goes to the next hit or the one before, and around at the end.
     func go(by step: Int) {
         guard total > 0, let hit = current else { return }
-        moved = true
+        (moved, steps) = (true, steps + 1)
         var place = (place(of: hit) + step + total) % total
         for message in messages {
             let count = counts[message] ?? 0

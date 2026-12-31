@@ -48,8 +48,12 @@ struct PhoneRoot: View {
         .onChange(of: phase) { if phase == .active { takeShared() } }
         .onChange(of: composing?.id) { if composing == nil {
             takeShared()
-            takePendingThread()
-            takePendingSearch()
+            Task {
+                // A conversation that opens while the message still slides away gets its buttons twice.
+                while Platform.showsSheet { try? await Task.sleep(for: .milliseconds(100)) }
+                takePendingThread()
+                takePendingSearch()
+            }
         } }
         .onAppear {
             app.showComposer = { request in

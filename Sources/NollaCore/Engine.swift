@@ -57,10 +57,8 @@ public actor Engine {
     private var wantsNewest = false, newestRefused = false
     /// The inbox may have more than one look brings, and how far back the listing has come.
     private var inboxHasMore = true, listedBackTo = Int64.max
-    /// New mail that came while changes were still waiting. Only after the last of them is it certain which conversations are muted.
-    private var unsettled: Set<String> = []
-    /// The part of it that looked muted, and is not told of before that.
-    private var held: Set<String> = []
+    /// The conversation whose labels the server could not give at the last try.
+    private var refusedThread: String?
     /// New mail that is too old to announce by itself.
     private var missed: [Message] = []
     /// Gmail units asked for in the last minute, whether or not the answer was good.
@@ -104,7 +102,10 @@ public actor Engine {
         get async {
             let id = account
             let waiting = try? await database.pool.read { db in
-                try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM operation WHERE accountId = ? AND accepted = 0 AND nextAttemptAt <= ?)", arguments: [id, MailDatabase.nowMs])
+                try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS (SELECT 1 FROM operation WHERE accountId = ? AND accepted = 0 AND nextAttemptAt <= ?)
+                        OR EXISTS (SELECT 1 FROM heldMail JOIN message ON pk = messagePk WHERE accountId = ?)
+                    """, arguments: [id, MailDatabase.nowMs, id])
             }
             return waiting == false && (!nextCheck.isEmpty || restUntil > now()) && !woken
         }
@@ -194,6 +195,7 @@ public actor Engine {
             }
             return 0
         }
+        if rest == 0, try await settleHeldMail(streams) { return 0 }
         // New mail first, so it shows up during a long first listing.
         if let due = streams.first(where: { $0.checkpoint != nil && (nextCheck[$0.streamId] ?? .distantPast) <= now() && (rest == 0 || !behind.contains($0.streamId)) }) {
             try await check(due)
@@ -283,22 +285,12 @@ public actor Engine {
         case "page":
             guard let page = result.page else { throw MailError.server("The server sent an empty sync page.") }
             let id = account, database = database
-            let isCaughtUp = page.roundComplete && behind.subtracting([stream.streamId]).isEmpty, waiting = unsettled, quiet = held
-            let (new, muted, mail) = try await database.pool.write { db in
+            let new = try await database.pool.write { db in
                 let new = try database.apply(page.changes, bodies: page.bodies ?? [], missing: page.requiredHydration,
                                              account: id, in: db)
                 try db.execute(sql: "UPDATE stream SET checkpoint = ? WHERE accountId = ? AND streamId = ?",
                                arguments: [page.to.checkpoint, id, stream.streamId])
-                if isCaughtUp { try database.archiveMuted(waiting.union(new), account: id, in: db) }
-                let muted = isCaughtUp ? [] : Set(try database.muted(among: new, account: id, in: db).values.joined())
-                return (new, muted, try database.unread(among: isCaughtUp ? new.union(quiet) : new.subtracting(muted), account: id, in: db))
-            }
-            if isCaughtUp {
-                unsettled.subtract(waiting)
-                held.subtract(quiet)
-            } else {
-                unsettled.formUnion(new)
-                held.formUnion(muted)
+                return new
             }
             putOff[stream.streamId] = nil
             spent.append((now(), (page.changes.count + page.requiredHydration.count) * Self.unitsPerMessage))
@@ -308,7 +300,7 @@ public actor Engine {
                 behind.remove(stream.streamId)
                 nextCheck[stream.streamId] = now() + (stream.low ? Self.lowPrioritySeconds : Self.checkSeconds)
             }
-            missed += announce(mail)
+            missed += announce(new)
             if behind.isEmpty {
                 // Older mail can be new to this device too: the first listing has not come to it, or it was too old to keep.
                 let came = missed.filter { $0.receivedAt >= stream.scanStarted }
@@ -329,10 +321,9 @@ public actor Engine {
         }
     }
 
-    private static let recentMs: Int64 = 5 * 60_000
     /// Returns what is too old for a notification of its own.
     private func announce(_ new: [Message]) -> [Message] {
-        let line = MailDatabase.nowMs - Self.recentMs, recent = new.filter { $0.receivedAt > line }
+        let line = MailDatabase.nowMs - 5 * 60_000, recent = new.filter { $0.receivedAt > line }
         if !recent.isEmpty { emit(.newMail(recent)) }
         return new.filter { $0.receivedAt <= line }
     }
@@ -544,22 +535,50 @@ public actor Engine {
     @discardableResult
     private func addUnknown(_ changes: [ProviderChange], bodies: [BodyObservation] = []) async throws -> [Message] {
         let id = account, database = database
-        // While no changes wait, what a search brings from long ago is in the inbox because the user wants it there.
-        let since = behind.isEmpty ? MailDatabase.nowMs - Self.recentMs : 0
-        let (new, muted, mail) = try await database.pool.write { db in
-            let unknown = try changes.filter { change in
+        let added = try await database.pool.write { db in
+            let new = try changes.filter { change in
                 guard case .message(let message, _, _) = change else { return false }
                 return try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM message WHERE accountId = ? AND id = ?)",
                                           arguments: [id, message])!
             }
-            let added = try database.apply(unknown, bodies: bodies, account: id, in: db)
-            let new = try SQLRequest<String>("SELECT id FROM message WHERE accountId = \(id) AND id IN \(Array(added)) AND receivedAt > \(since)").fetchSet(db)
-            let muted = Set(try database.muted(among: new, account: id, in: db).values.joined())
-            return (new, muted, try database.unread(among: added.subtracting(muted), account: id, in: db))
+            return try database.apply(new, bodies: bodies, account: id, in: db)
         }
-        unsettled.formUnion(new)
-        held.formUnion(muted)
-        return announce(mail)
+        return announce(added)
+    }
+
+    /// Asks the server whether the conversation of held mail is muted, and archives the mail or tells of it. False when nothing is held.
+    private func settleHeldMail(_ streams: [Stream]) async throws -> Bool {
+        let id = account, database = database
+        guard let threadId = try await database.pool.read({ db in
+            try String.fetchOne(db, sql: "SELECT threadId FROM message JOIN heldMail ON messagePk = pk WHERE accountId = ? ORDER BY receivedAt DESC LIMIT 1", arguments: [id])
+        }) else { return false }
+        var labels: Set<String> = [], page: String?
+        do {
+            repeat {
+                let result: MembershipResult = try await mail("conversation-membership", units: Self.unitsPerThread, [
+                    "session": session, "conversation": ["accountId": account, "conversationId": threadId],
+                    "resolutionId": UUID().uuidString, "page": page ?? NSNull(), "pageSize": 50,
+                ])
+                for case .message(_, _, let fields) in result.page?.changes ?? [] { labels.formUnion(fields.labelIds ?? []) }
+                page = result.page?.nextPage
+            } while page != nil
+        } catch let error as MailError {
+            switch error {
+            case .signedOut, .reconnectAccount: throw error
+            // The server also says this of a conversation it can never read, and that must not hold up the mailbox.
+            case .paused where refusedThread != threadId:
+                refusedThread = threadId
+                throw error
+            // Without an answer the mail stays in the inbox, where the user sees it.
+            default: labels = []
+            }
+        }
+        let known = labels
+        let left = try await database.pool.write { db in try database.settle(threadId, labels: known, account: id, in: db) }
+        // The first listing can bring held mail too, which is no news.
+        let line = streams.map(\.scanStarted).max() ?? 0, older = announce(left.filter { $0.receivedAt >= line })
+        if behind.isEmpty { if !older.isEmpty { emit(.missedMail(older)) } } else { missed += older }
+        return true
     }
 
     // MARK: Sending changes

@@ -37,6 +37,7 @@ final class AppModel {
     /// The mail of the last session is being deleted. A new session would write to the same file, so it has to wait.
     private(set) var erasing = false
     @ObservationIgnored private var isLeaving = false
+    @ObservationIgnored private var mustErase = false
     /// Shows a message to write: a window on the Mac, a sheet on the iPhone. The app sets it as it starts.
     @ObservationIgnored var showComposer: ((ComposeRequest) -> Void)? { didSet { openWaiting() } }
     /// Mail links from other apps, until there is a window and an account to write from.
@@ -188,9 +189,11 @@ final class AppModel {
     /// Ends the session. The mail on this Mac goes too, unless the server ended it and the user will sign in again.
     func signOut(erase: Bool) async {
         // Two mailboxes can both hear that the session is over.
-        guard let service, !isLeaving else { return }
+        guard let service else { return }
+        mustErase = mustErase || erase
+        guard !isLeaving else { return }
         isLeaving = true
-        defer { isLeaving = false }
+        defer { (isLeaving, mustErase) = (false, false) }
         tasks.forEach { $0.cancel() }
         badgeTask?.cancel()
         widgetTask?.cancel()
@@ -208,6 +211,8 @@ final class AppModel {
         } catch { show(error) }
         await Platform.leaving(service)
         await service.stop()
+        // The user can have asked for it while the server's own sign-out was on its way.
+        let erase = mustErase
         erasing = erase
         defer { erasing = false }
         self.service = nil

@@ -429,24 +429,39 @@ private final class Events: @unchecked Sendable {
         #expect(made.count { $0.what == "threads" } == 2 && made.count { $0.what == "changes" } > 5, "\(made)")
     }
 
-    /// The device slept while a conversation got a reply. Whether it is still muted stands in the last change, after the reply is here.
-    @Test(arguments: [true, false]) func aReplyIsArchivedOnlyWhenTheConversationIsStillMuted(isMuted: Bool) async throws {
+    /// What the server says of a conversation that still looks muted here: that it is, that it was unmuted elsewhere, or nothing.
+    enum Verdict: CaseIterable { case muted, unmuted, busy, broken }
+
+    /// The device can have been away, have started again, or read the inbox before the folder where the label was taken off.
+    @Test(arguments: Verdict.allCases, [true, false]) func aReplyIsArchivedOnlyWhenTheServerSaysMuted(verdict: Verdict, afterRestart: Bool) async throws {
         @Sendable func patch(_ id: String, _ thread: String, _ fields: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(thread)"},"fields":{\#(fields)}}"# }
-        let host = host, reply = patch("reply", "t", #""receivedAtMs":\#(MailDatabase.nowMs),"read":false,"roles":["inbox"]"#)
+        @Sendable func old(_ label: String) -> String { patch("old", "t", #""receivedAtMs":1,"roles":[],"labelIds":[\#(label)]"#) }
+        let host = host, reply = patch("reply", "t", #""receivedAtMs":\#(MailDatabase.nowMs + 60_000),"read":false,"roles":["inbox"]"#)
         try await db.setLabels([MailLabel(id: "L", name: MailDatabase.mutedLabel, type: "user")], account: "a")
-        try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(patch("old", "t", #""receivedAtMs":1,"roles":[],"labelIds":["L"]"#).utf8))], bodies: [], account: "a", in: $0) }
-        _ = try await requests(minutes: 3, listing: false) { _, path in
-            if path.hasSuffix("threads") { return (200, #"{"threads":[{"messages":[{"id":"reply","labelIds":["INBOX"]}]}]}"#) }
-            if path.hasSuffix("hydration") { return (200, #"{"changes":[\#(reply)],"bodies":[],"unresolved":[]}"#) }
+        try await db.pool.write { [db] in
+            for json in [old(#""L""#)] + (afterRestart ? [reply] : []) {
+                let told = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: "a", in: $0)
+                #expect(told.isEmpty)
+            }
+        }
+        let made = try await requests(minutes: 8, listing: false) { _, path in
+            if path.hasSuffix("conversation-membership") {
+                switch verdict {
+                case .busy: return (429, Self.throttled)
+                case .broken: return (500, "")
+                case .muted, .unmuted: return (200, #"{"status":"page","page":{"changes":[\#(old(verdict == .muted ? #""L""# : "")),\#(reply)],"nextPage":null}}"#)
+                }
+            }
             guard path.hasSuffix("changes") else { return (503, "") }
-            let page = StubServer.requests(host).count { $0.hasSuffix("changes") }
-            let change = [1: patch("other", "o", #""receivedAtMs":2,"roles":[]"#), 2: reply, 3: patch("old", "t", #""labelIds":[\#(isMuted ? "\"L\"" : "")]"#)][page] ?? ""
-            return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(change)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":\#(page >= 3)"#))
+            let isFirst = StubServer.requests(host).count { $0.hasSuffix("changes") } == 1
+            return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(isFirst ? reply : "")]"#))
         }
         let changes = try await db.pool.read { try NollaCore.Operation.fetchAll($0, sql: "SELECT * FROM operation ORDER BY seq") }
-        #expect(changes.map(\.change) == (isMuted ? [.archive, .label(id: "L", present: true)] : []) && changes.allSatisfy { $0.targets == ["reply"] })
-        #expect(events.new == (isMuted ? [] : ["reply"]))
-        #expect(try await db.message(anyOf: ["reply"], account: "a")?.inbox == !isMuted)
+        #expect(changes.map(\.change) == (verdict == .muted ? [.archive, .label(id: "L", present: true)] : []) && changes.allSatisfy { $0.targets == ["reply"] })
+        #expect(events.new == (verdict == .muted ? [] : ["reply"]))
+        #expect(try await db.message(anyOf: ["reply"], account: "a")?.inbox == (verdict != .muted))
+        // Asked once, or twice when the server was busy, and new mail is asked for all the same.
+        #expect((1...2).contains(made.count { $0.what == "conversation-membership" }) && made.count { $0.what == "changes" } > 2, "\(made)")
     }
 
     /// Mail of the night is told of once, when all of it is here, and mail that was found by a search is not told of at all.

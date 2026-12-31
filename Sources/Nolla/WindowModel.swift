@@ -562,7 +562,7 @@ final class WindowModel {
         if action == .autoArchive, let message = incoming(in: rows.filter { ids.contains($0.id) }.flatMap(\.threads) + (ids == selection ? selectedThreads : [])) {
             return switch app.autoArchive(of: message) {
             case .on: "Stop Auto-Archiving Sender"
-            case .filter: "Auto-Archived by a Filter"
+            case .filter: Self.byFilter
             case .off, nil: action.title
             }
         }
@@ -765,8 +765,8 @@ final class WindowModel {
 
     func block(_ prompt: SenderPrompt, archive: Bool) {
         Task {
-            // Taking it back would delete a filter that the user made.
-            setAutoArchive(true, prompt.address, account: prompt.message.accountId, canUndo: (try? await app.learnAutoArchive(prompt.message)) == .off)
+            // Where a filter does it already, a second one could not be taken away again without the first.
+            if (try? await app.learnAutoArchive(prompt.message)) == .filter { sayFilter(prompt.address) } else { setAutoArchive(true, prompt.address, account: prompt.message.accountId) }
             if archive { await archiveAll(from: prompt) }
         }
     }
@@ -779,14 +779,20 @@ final class WindowModel {
         app.perform(.archive, on: messages, title: "Archived mail from \(prompt.address.display)")
     }
 
+    private static let byFilter = "Auto-Archived by a Filter"
+    private func sayFilter(_ address: Address) {
+        app.show(Toast(text: "A filter in your mailbox archives mail from \(address.display). You can change it there."), seconds: 12)
+    }
+
     /// Does what the menu says, also when the server has said something else since the menu was drawn.
     private func toggleAutoArchive(shown: String?) {
         guard let message = incoming else { return Platform.refuse() }
-        let address = Address(message.sender), wantsIt = (shown ?? title(of: .autoArchive)) == MailAction.autoArchive.title
+        let address = Address(message.sender), says = shown ?? title(of: .autoArchive), wantsIt = says == MailAction.autoArchive.title
+        if says == Self.byFilter { return sayFilter(address) }
         Task {
             do {
                 switch (try await app.learnAutoArchive(message), wantsIt) {
-                case (.filter, _): app.show(Toast(text: "A filter in your mailbox archives mail from \(address.display). You can change it there."), seconds: 12)
+                case (.filter, _): sayFilter(address)
                 case (.on, true): app.show(Toast(text: "New mail from \(address.display) skips the inbox already."))
                 case (.off, false): app.show(Toast(text: "New mail from \(address.display) stays in the inbox already."))
                 default: setAutoArchive(wantsIt, address, account: message.accountId)
@@ -810,15 +816,14 @@ final class WindowModel {
         _ = try? await app.learnAutoArchive(message)
     }
 
-    private func setAutoArchive(_ on: Bool, _ address: Address, account: String, canUndo: Bool = true) {
+    private func setAutoArchive(_ on: Bool, _ address: Address, account: String) {
         guard let service = app.service else { return }
         Task {
             do {
                 try await service.setAutoArchive(on, for: address.email, account: account)
                 app.noteAutoArchive(on, address.email, account: account)
-                let says = on ? "New mail from \(address.display) skips the inbox" : "New mail from \(address.display) stays in the inbox"
-                guard canUndo else { return app.show(Toast(text: says)) }
-                app.pushUndo(toast: says, name: on ? "Auto-Archive" : "Stop Auto-Archive") { [app] in
+                app.pushUndo(toast: on ? "New mail from \(address.display) skips the inbox" : "New mail from \(address.display) stays in the inbox",
+                             name: on ? "Auto-Archive" : "Stop Auto-Archive") { [app] in
                     do {
                         try await service.setAutoArchive(!on, for: address.email, account: account)
                         app.noteAutoArchive(!on, address.email, account: account)

@@ -81,10 +81,11 @@ import Testing
                 {"kind":"message_patch","key":{"accountId":"a","messageId":"\($0.id)"},"reference":{"conversationId":"\($0.thread)"},
                 "fields":{"read":false,"receivedAtMs":1,"roles":["inbox"],"labelIds":[\($0.label)]}}
                 """.utf8)) }
+            let threads = Set(messages.map(\.thread))
             return try await db.pool.write { [db] in
-                let new = try db.apply(changes, bodies: [], account: "a", in: $0)
-                try db.archiveMuted(new, account: "a", in: $0)
-                return try db.unread(among: new, account: "a", in: $0).map(\.id)
+                var told = try db.apply(changes, bodies: [], account: "a", in: $0).map(\.id)
+                for thread in threads { told += try db.settle(thread, labels: ["L"], account: "a", in: $0).map(\.id) }
+                return told
             }
         }
         _ = try await bring(("1", "quiet", ""), ("2", "loud", "\"O\""))

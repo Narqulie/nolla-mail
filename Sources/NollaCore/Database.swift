@@ -225,6 +225,10 @@ public final class MailDatabase: Sendable {
                 INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC;
                 """)
         }
+        migrator.registerMigration("v8") { db in
+            // New mail in conversations that look muted, until the server has said whether they are.
+            try db.execute(sql: "CREATE TABLE heldMail (messagePk INTEGER PRIMARY KEY REFERENCES message ON DELETE CASCADE)")
+        }
         return migrator
     }
 
@@ -530,10 +534,10 @@ public final class MailDatabase: Sendable {
 
     // MARK: Applying what the server sent
 
-    /// Returns the messages this Mac had not seen before.
+    /// Returns inbox messages this Mac had not seen before, without those that are held because they look muted.
     @discardableResult
     func apply(_ changes: [ProviderChange], bodies: [BodyObservation], missing: [MessageKey] = [], account: String,
-               in db: Database) throws -> Set<String> {
+               in db: Database) throws -> [Message] {
         var touched: [String] = [], new: Set<String> = []
         for change in changes {
             switch change {
@@ -561,7 +565,9 @@ public final class MailDatabase: Sendable {
                 """, arguments: [account, key.messageId])
         }
         try refresh(touched, account: account, in: db)
-        return new
+        let held = Set(try muted(among: new, account: account, in: db).values.joined())
+        try db.execute(literal: "INSERT OR IGNORE INTO heldMail SELECT pk FROM message WHERE accountId = \(account) AND id IN \(Array(held))")
+        return try unread(among: new.subtracting(held), account: account, in: db)
     }
 
     /// Unread inbox mail among these, as it is shown.

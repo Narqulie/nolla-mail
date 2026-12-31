@@ -79,14 +79,12 @@ struct ThreadView: View {
                 model.hoveredLink = ""
                 finder.close()
             }
-            .onChange(of: finder.current) { old, hit in
+            // The user can have closed the message that the next hit is in.
+            .onChange(of: finder.steps) { if let message = finder.current?.message { expanded.insert(message) } }
+            .onChange(of: finder.current?.message) { _, message in
                 guard finder.isOpen else { return openedToFind = nil }
-                let message = hit?.message
-                if old?.message != message {
-                    if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
-                    openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
-                }
-                // Also when the user has closed the message that the next hit is in.
+                if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
+                openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
                 if let message { expanded.insert(message) }
             }
             .onChange(of: translation?.texts) { finder.forget() }
