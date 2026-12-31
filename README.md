@@ -103,7 +103,7 @@ Single keys work whenever you are not typing. The Command shortcuts are the ones
 
 Mail is stored in `~/Library/Application Support/Nolla`, readable by your user account and not encrypted by Nolla; FileVault covers it. The session is in the Keychain. Nolla talks only to your server, and to other servers when you load remote images. Signing out deletes the local mail and ends the session on the server.
 
-New mail is checked once a minute, because the server offers push only to phones. Scheduled mail goes out when the server runs its scheduled jobs, so it can be as late as the time between two runs.
+New mail is checked once a minute, because the server offers push only to phones. Mail to send later goes out when the server runs its scheduled jobs, so it can be as late as the time between two runs.
 
 ## The assistant and your mail
 

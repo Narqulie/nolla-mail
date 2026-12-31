@@ -15,9 +15,11 @@ struct ScheduledList: View {
             .listStyle(.inset)
             .overlay {
                 if let problem, items == nil {
-                    ContentUnavailableView("Scheduled Mail Is Not Available", systemImage: "wifi.slash", description: Text(problem))
+                    ContentUnavailableView("Send Later Is Not Available", systemImage: "wifi.slash", description: Text(problem))
                 } else if items == nil { ProgressView() } else if items?.isEmpty == true {
-                    ContentUnavailableView("Nothing Scheduled", systemImage: "calendar.badge.clock", description: Text("Choose a time from the clock in a new message."))
+                    ContentUnavailableView {
+                        Label { Text("Nothing to Send Later") } icon: { Symbol(name: Symbol.sendLater) }
+                    } description: { Text("Choose a time from the clock in a new message.") }
                 }
             }
             .task(id: model.accountId) {
@@ -49,7 +51,7 @@ struct ScheduledList: View {
                             var request = ComposeRequest(kind: .draft, message: draft)
                             request.sendAt = item.mail.date
                             app.openComposer(request)
-                            app.show(Toast(text: "This message is not scheduled now. Press Send to schedule it again."), seconds: 12)
+                            app.show(Toast(text: "Sending is stopped while you edit. Press Send to set the time again."), seconds: 12)
                         }
                     }
                     Button("Cancel Sending") { act(item) { try await $0.cancelScheduled(item.id, account: item.account) } }

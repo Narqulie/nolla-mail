@@ -23,7 +23,7 @@ struct Palette: View {
             all.append(Command(title: model.title(of: action), icon: action.icon, hint: action.hint) { model.run(action) })
         }
         for box in Mailbox.allCases { all.append(Command(title: "Go to \(box.title)", icon: box.icon) { go(.mailbox(box)) }) }
-        all.append(Command(title: "Go to Scheduled", icon: "calendar.badge.clock") { go(.scheduled) })
+        all.append(Command(title: "Go to Send Later", icon: Symbol.sendLater) { go(.scheduled) })
         all.append(Command(title: "Go to Attachments", icon: "paperclip") { go(.attachments) })
         for (index, state) in model.app.accounts.enumerated() where model.app.accounts.count > 1 {
             all.append(Command(title: "Switch to \(state.account.email)", icon: "person.crop.circle", hint: "⌘\(index + 1)") { model.show(account: state.id) })
@@ -69,7 +69,7 @@ struct Palette: View {
                         ForEach(Array(found.enumerated()), id: \.element.id) { index, command in
                             Button { picked = index; run(found) } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: command.icon).frame(width: 20).foregroundStyle(index == picked ? .white : .secondary)
+                                    Symbol(name: command.icon).frame(width: 20).foregroundStyle(index == picked ? .white : .secondary)
                                     Text(command.title).lineLimit(1)
                                     Spacer()
                                     Text(command.hint).foregroundStyle(index == picked ? .white : .secondary)

@@ -166,7 +166,7 @@ private struct Mailboxes: View {
             Section {
                 ForEach(Mailbox.allCases, id: \.self) { box in
                     row(box.title, box.icon, .mailbox(box), count: box == .inbox ? model.unread[""] ?? 0 : 0)
-                    if box == .sent { row("Scheduled", "calendar.badge.clock", .scheduled) }
+                    if box == .sent { row("Send Later", Symbol.sendLater, .scheduled) }
                     if box == .all { row("Attachments", "paperclip", .attachments) }
                 }
             }
@@ -194,7 +194,7 @@ private struct Mailboxes: View {
             open()
         } label: {
             HStack {
-                Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(.tint) }
+                Label { Text(title) } icon: { Symbol(name: icon).foregroundStyle(.tint) }
                 Spacer()
                 if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
                 Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)

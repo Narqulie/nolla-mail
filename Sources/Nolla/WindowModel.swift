@@ -19,7 +19,7 @@ enum Place: Hashable {
         switch self {
         case .mailbox(let box): box.title
         case .label(let name): name
-        case .scheduled: "Scheduled"
+        case .scheduled: "Send Later"
         case .attachments: "Attachments"
         case .picked(let ids): ids.count == 1 ? "Conversation" : "From the Assistant"
         }

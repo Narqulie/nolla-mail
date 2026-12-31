@@ -1020,7 +1020,7 @@ final class ComposeModel {
                     }
                     guard laterUnclear else { throw error }
                     (laterRequest, laterUnclear) = (UUID().uuidString.lowercased(), false)
-                    throw MailError.server("The first try may have worked. Look in Scheduled and in Sent before you send this again. (\(text))")
+                    throw MailError.server("The first try may have worked. Look in Send Later and in Sent before you send this again. (\(text))")
                 }
                 (laterRequest, laterUnclear) = (UUID().uuidString.lowercased(), false)
                 // What was written during the request has made a copy again.

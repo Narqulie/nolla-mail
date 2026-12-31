@@ -21,7 +21,7 @@ struct Sidebar: View {
                     Label(box.title, systemImage: box.icon)
                         .badge(box == .inbox ? model.unread[""] ?? 0 : 0)
                         .tag(Place.mailbox(box))
-                    if box == .sent { Label("Scheduled", systemImage: "calendar.badge.clock").tag(Place.scheduled) }
+                    if box == .sent { Label { Text("Send Later") } icon: { Self.sendLater }.tag(Place.scheduled) }
                     if box == .all { Label("Attachments", systemImage: "paperclip").tag(Place.attachments) }
                 }.listItemTint(tint)
             }
@@ -49,6 +49,15 @@ struct Sidebar: View {
         .safeAreaBar(edge: .top) { if app.accounts.count > 1 { accountMenu } }
         .safeAreaBar(edge: .bottom) { statusLine }
     }
+
+    /// The sidebar shows no icon but an image. As a template it takes the colour of the others.
+    private static let sendLater: Image = {
+        let renderer = ImageRenderer(content: Symbol(name: Symbol.sendLater).font(.system(size: 15)).padding(.trailing, 3).padding(.bottom, 2))
+        renderer.scale = 2
+        let image = renderer.nsImage ?? NSImage()
+        image.isTemplate = true
+        return Image(nsImage: image)
+    }()
 
     private var tint: ListItemTint? { theme.scheme.colors(mode).map { .fixed($0.accent) } }
 
