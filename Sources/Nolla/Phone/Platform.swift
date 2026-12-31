@@ -27,7 +27,8 @@ enum Platform {
         updateWidget()
     }
 
-    private static var widget = WidgetMail.load(), written = widget, writing: Task<Void, Never>?
+    /// `written` is read from the file at the first write, when `widget` has changed already.
+    private static var widget = WidgetMail.load(), written = WidgetMail.load(), writing: Task<Void, Never>?
     static func showUnread(_ threads: [ThreadSummary]) {
         widget.items = threads.map { .init(id: $0.id.threadId, account: $0.id.accountId, sender: Address($0.newest.sender).display, subject: $0.subject, date: $0.date) }
         updateWidget()

@@ -81,7 +81,11 @@ import Testing
                 {"kind":"message_patch","key":{"accountId":"a","messageId":"\($0.id)"},"reference":{"conversationId":"\($0.thread)"},
                 "fields":{"read":false,"receivedAtMs":1,"roles":["inbox"],"labelIds":[\($0.label)]}}
                 """.utf8)) }
-            return try await db.pool.write { [db] in try db.apply(changes, bodies: [], account: "a", in: $0).map(\.id) }
+            return try await db.pool.write { [db] in
+                let new = try db.apply(changes, bodies: [], account: "a", in: $0)
+                try db.archiveMuted(new, account: "a", in: $0)
+                return try db.unread(among: new, account: "a", in: $0).map(\.id)
+            }
         }
         _ = try await bring(("1", "quiet", ""), ("2", "loud", "\"O\""))
         // The label comes to a message that is here already, as when another device mutes. What is in the inbox stays there.
@@ -181,9 +185,9 @@ import Testing
         let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
         let filtered = #"{"newsletters":[{"name":"news\#(at("shop"))","autoArchived":{"id":"f"}},{"name":"more\#(at("shop"))"}]}"#
         let service = MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, filtered) : nil }, database: db)
-        // A filter in the mailbox counts too, and only for the sender asked about.
-        #expect(try await service.isAutoArchived("News\(at("shop"))", account: "a"))
-        #expect(try await !service.isAutoArchived("more\(at("shop"))", account: "a"))
+        // A filter that the user made is told apart, and only for the sender asked about.
+        #expect(try await service.autoArchive(of: "News\(at("shop"))", account: "a") == .filter)
+        #expect(try await service.autoArchive(of: "more\(at("shop"))", account: "a") == .off)
         let app = AppModel(service: service, accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
         try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
         let window = WindowModel(app: app)
@@ -192,7 +196,27 @@ import Testing
         app.refreshSettings()
         let row = Set(window.threads.map(\.id))
         for _ in 0..<100 where window.title(of: .autoArchive, for: row) == "Auto-Archive Sender" { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(window.title(of: .autoArchive, for: row) == "Stop Auto-Archiving Sender")
+        #expect(window.title(of: .autoArchive, for: row) == "Auto-Archived by a Filter")
+        // The server would delete the filter, so nothing is sent.
+        window.run(.autoArchive, on: row, shown: "Auto-Archived by a Filter")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasPrefix("A filter in your mailbox") == true && !StubServer.requests(host).contains { $0.hasSuffix("status") })
+    }
+
+    /// The server can answer while the menu is open. The name on screen counts.
+    @Test(arguments: [true, false]) func autoArchiveGoesByTheNameThatWasShown(isOn: Bool) async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, isOn ? #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"# : "{}") : (200, "{}") }, database: db),
+                           accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app, opensSelection: false)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.open(window.threads[0].id)
+        await window.learnSender()
+        window.run(.autoArchive, shown: isOn ? "Auto-Archive Sender" : "Stop Auto-Archiving Sender")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasSuffix("already.") == true && !StubServer.requests(host).contains { $0.hasSuffix("status") })
     }
 
     /// Used before the server has answered, it only ever does what it says, and has nothing to undo when that was so already.

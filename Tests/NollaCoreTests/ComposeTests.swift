@@ -1565,7 +1565,7 @@ private final class DraftServer: @unchecked Sendable {
         try await db.pool.read { try KeptMessage.fetchAll($0, sql: "SELECT id, accountId, subject, content, maybeSent FROM keptMessage WHERE operationId IS NOT NULL") }
     }
 
-    /// The server takes 50 of the messages that a draft has been, and Edit in Scheduled needs the newest.
+    /// The server takes 50 of the messages that a draft has been, and Edit in Send Later needs the newest.
     @Test func aLongMessageCanBeSentLater() async throws {
         nonisolated(unsafe) var saves = 0
         let model = await written(try await app { [draftSaved] method, path in

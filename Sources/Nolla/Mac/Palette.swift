@@ -20,7 +20,8 @@ struct Palette: View {
     private var commands: [Command] {
         var all: [Command] = []
         for action in MailAction.allCases where !(action.needsSelection && model.selection.isEmpty) {
-            all.append(Command(title: model.title(of: action), icon: action.icon, hint: action.hint) { model.run(action) })
+            let title = model.title(of: action)
+            all.append(Command(title: title, icon: action.icon, hint: action.hint) { model.run(action, shown: title) })
         }
         for box in Mailbox.allCases { all.append(Command(title: "Go to \(box.title)", icon: box.icon) { go(.mailbox(box)) }) }
         all.append(Command(title: "Go to Send Later", icon: Symbol.sendLater) { go(.scheduled) })

@@ -157,7 +157,8 @@ struct MailCommands: Commands {
             ForEach(MailAction.menuGroups, id: \.self) { group in
                 Divider()
                 ForEach(group, id: \.self) { action in
-                    Button(window?.title(of: action) ?? action.title, systemImage: action.icon) { window?.run(action) }
+                    let title = window?.title(of: action) ?? action.title
+                    Button(title, systemImage: action.icon) { window?.run(action, shown: title) }
                         .keyboardShortcut(action.shortcut)
                         .disabled(window?.selection.isEmpty != false)
                 }

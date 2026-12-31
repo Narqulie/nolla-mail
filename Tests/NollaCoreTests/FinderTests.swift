@@ -45,6 +45,19 @@ import WebKit
         }
     }
 
+    /// Without a connection, "Not found" would be untrue.
+    @Test func saysWhenAMessageCouldNotBeRead() {
+        let finder = Finder()
+        finder.messages = ["a", "b"]
+        finder.open()
+        finder.text = "x"
+        finder.read("nothing", in: "a")
+        finder.read(nil, in: "b")
+        #expect(finder.status == "Not all mail could be read")
+        finder.read("nothing", in: "b")
+        #expect(finder.status == "Not found")
+    }
+
     @Test func goesThroughTheConversationInOrder() {
         let finder = Finder()
         finder.messages = ["a", "b", "c"]

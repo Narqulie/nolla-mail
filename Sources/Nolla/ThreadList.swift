@@ -353,7 +353,8 @@ private struct ContextMenu: View {
     var body: some View {
         ForEach(MailAction.contextGroups, id: \.self) { group in
             ForEach(group, id: \.self) { action in
-                Button(model.title(of: action, for: ids), systemImage: action.icon) { model.run(action, on: ids) }
+                let title = model.title(of: action, for: ids)
+                Button(title, systemImage: action.icon) { model.run(action, on: ids, shown: title) }
             }
             Divider()
         }

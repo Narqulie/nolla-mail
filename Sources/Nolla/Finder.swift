@@ -42,7 +42,7 @@ final class Finder {
     /// "3 of 12".
     var status: String {
         guard !text.isEmpty else { return "" }
-        guard let current else { return messages.contains { counts[$0] == nil } ? "Searching" : "Not found" }
+        guard let current else { return messages.contains { counts[$0] == nil } ? "Searching" : unreadable.isEmpty ? "Not found" : "Not all mail could be read" }
         return "\(place(of: current) + 1) of \(total)"
     }
     private func place(of hit: Hit) -> Int { messages.prefix { $0 != hit.message }.reduce(0) { $0 + (counts[$1] ?? 0) } + hit.index }
@@ -61,11 +61,16 @@ final class Finder {
         return count
     }
 
+    /// Messages that could not be fetched, for example without a connection.
+    private var unreadable: Set<String> = []
+
     /// A message has been read, or there is no way to.
-    func read(_ says: String, in message: String) {
+    func read(_ text: String?, in message: String) {
         guard isOpen, messages.contains(message) else { return }
+        if text == nil { unreadable.insert(message) } else { unreadable.remove(message) }
+        let says = text ?? ""
         texts[message] = says
-        if !text.isEmpty { found(Self.count(text, in: says), in: message, for: text) }
+        if !self.text.isEmpty { found(Self.count(self.text, in: says), in: message, for: self.text) }
     }
     /// The messages say something else now, such as a translation.
     func forget() { texts = [:] }
@@ -88,7 +93,7 @@ final class Finder {
         #endif
     }
     func close() {
-        (isOpen, text, texts) = (false, "", [:])
+        (isOpen, text, texts, unreadable) = (false, "", [:], [])
         #if os(macOS)
         held = nil
         #endif

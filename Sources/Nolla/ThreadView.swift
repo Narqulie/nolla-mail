@@ -27,7 +27,8 @@ struct ThreadView: View {
             }
             guard !Task.isCancelled else { return }
             let translated = translation?[message.id]
-            let says = body == nil ? "" : await reader.text(of: HTML.document(html: translated == nil ? body?.html : nil, text: translated ?? body?.text, remoteContent: false, showQuote: false))
+            // The first message shows what it quotes, or a forwarded mail would seem empty.
+            let says = body == nil ? nil : await reader.text(of: HTML.document(html: translated == nil ? body?.html : nil, text: translated ?? body?.text, remoteContent: false, showQuote: message.id == thread.messages.first?.id))
             guard !Task.isCancelled else { return }
             model.finder.read(says, in: message.id)
         }
@@ -78,10 +79,14 @@ struct ThreadView: View {
                 model.hoveredLink = ""
                 finder.close()
             }
-            .onChange(of: finder.current?.message) { _, message in
+            .onChange(of: finder.current) { old, hit in
                 guard finder.isOpen else { return openedToFind = nil }
-                if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
-                openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
+                let message = hit?.message
+                if old?.message != message {
+                    if let openedToFind, openedToFind != message { expanded.remove(openedToFind) }
+                    openedToFind = message.flatMap { expanded.contains($0) ? nil : $0 }
+                }
+                // Also when the user has closed the message that the next hit is in.
                 if let message { expanded.insert(message) }
             }
             .onChange(of: translation?.texts) { finder.forget() }

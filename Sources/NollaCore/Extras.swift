@@ -91,6 +91,12 @@ public struct Unsubscribe: Sendable {
     }
 }
 
+/// Whether new mail from a sender skips the inbox.
+public enum AutoArchive: Sendable {
+    /// `filter` is one in the mailbox that the user made. The server would delete it, and it can be about less than all of the sender's mail.
+    case off, on, filter
+}
+
 extension MailService {
     // MARK: Senders
 
@@ -107,29 +113,30 @@ extension MailService {
         return answer.unsubscribe.success
     }
 
-    /// Whether new mail from the sender skips the inbox.
-    /// A sender counts as auto-archived by the server's own note, or by a filter in the mailbox, as in the web app.
     private struct SenderStats: Decodable {
         struct Sender: Decodable {
             struct Filter: Decodable {}
             var name: String
             var autoArchived: Filter?
+            var status: String?
+            var state: AutoArchive { status == "AUTO_ARCHIVED" ? .on : autoArchived != nil ? .filter : .off }
         }
         var newsletters: [Sender]?
         var searchedSenderStatus: String?
     }
 
-    public func isAutoArchived(_ email: String, account: String) async throws -> Bool {
+    /// What becomes of new mail from the sender.
+    public func autoArchive(of email: String, account: String) async throws -> AutoArchive {
         let stats: SenderStats = try await server.get("/api/user/stats/newsletters", account: account, query: [
             "search": email, "orderBy": "emails", "orderDirection": "desc", "includeMissingUnsubscribe": "true", "types": "", "limit": "10",
         ])
-        return stats.searchedSenderStatus == "AUTO_ARCHIVED" || stats.newsletters?.contains { $0.autoArchived != nil && $0.name.lowercased() == email.lowercased() } == true
+        return stats.searchedSenderStatus == "AUTO_ARCHIVED" ? .on : stats.newsletters?.first { $0.name.lowercased() == email.lowercased() }?.state ?? .off
     }
 
     /// The auto-archived senders the server has mail from in its statistics, which can lack some.
-    public func autoArchivedSenders(account: String) async throws -> [String] {
+    public func autoArchivedSenders(account: String) async throws -> [(email: String, state: AutoArchive)] {
         let stats: SenderStats = try await server.get("/api/user/stats/newsletters", account: account, query: ["filters": "autoArchived", "includeMissingUnsubscribe": "true", "types": ""])
-        return (stats.newsletters ?? []).map(\.name)
+        return (stats.newsletters ?? []).map { ($0.name, $0.state) }
     }
 
     public func setAutoArchive(_ on: Bool, for email: String, account: String) async throws {

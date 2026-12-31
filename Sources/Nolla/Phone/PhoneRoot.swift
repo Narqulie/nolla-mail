@@ -48,6 +48,7 @@ struct PhoneRoot: View {
         .onChange(of: phase) { if phase == .active { takeShared() } }
         .onChange(of: composing?.id) { if composing == nil {
             takeShared()
+            takePendingThread()
             takePendingSearch()
         } }
         .onAppear {
@@ -141,7 +142,8 @@ struct PhoneRoot: View {
     }
 
     private func takePendingThread() {
-        if app.pendingThread != nil { composing = nil }
+        guard app.pendingThread != nil else { return }
+        guard composing == nil else { return app.show(Toast(text: "Send or close this message first. The conversation opens then.", isError: true)) }
         model.takePendingThread()
     }
 }
@@ -342,8 +344,9 @@ private struct PhoneThread: View {
     }
 
     private func button(_ action: MailAction) -> some View {
-        Button(model.title(of: action), systemImage: action.icon) {
-            model.run(action)
+        let title = model.title(of: action)
+        return Button(title, systemImage: action.icon) {
+            model.run(action, shown: title)
             // An unread conversation is one to come back to.
             if action == .toggleRead { model.selection = [] }
         }

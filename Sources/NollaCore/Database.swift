@@ -530,10 +530,10 @@ public final class MailDatabase: Sendable {
 
     // MARK: Applying what the server sent
 
-    /// Returns inbox messages this Mac had not seen before.
+    /// Returns the messages this Mac had not seen before.
     @discardableResult
     func apply(_ changes: [ProviderChange], bodies: [BodyObservation], missing: [MessageKey] = [], account: String,
-               in db: Database) throws -> [Message] {
+               in db: Database) throws -> Set<String> {
         var touched: [String] = [], new: Set<String> = []
         for change in changes {
             switch change {
@@ -561,10 +561,13 @@ public final class MailDatabase: Sendable {
                 """, arguments: [account, key.messageId])
         }
         try refresh(touched, account: account, in: db)
-        guard !new.isEmpty else { return [] }
-        try archiveMuted(new, account: account, in: db)
-        return try SQLRequest<Message>("""
-            SELECT * FROM message WHERE accountId = \(account) AND id IN \(Array(new)) AND inbox = 1 AND read = 0 AND hidden = 0
+        return new
+    }
+
+    /// Unread inbox mail among these, as it is shown.
+    func unread(among ids: Set<String>, account: String, in db: Database) throws -> [Message] {
+        try SQLRequest<Message>("""
+            SELECT * FROM message WHERE accountId = \(account) AND id IN \(Array(ids)) AND inbox = 1 AND read = 0 AND hidden = 0
             ORDER BY receivedAt
             """).fetchAll(db)
     }

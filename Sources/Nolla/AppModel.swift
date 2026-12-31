@@ -36,6 +36,7 @@ final class AppModel {
     var signedIn: Bool { service != nil }
     /// The mail of the last session is being deleted. A new session would write to the same file, so it has to wait.
     private(set) var erasing = false
+    @ObservationIgnored private var isLeaving = false
     /// Shows a message to write: a window on the Mac, a sheet on the iPhone. The app sets it as it starts.
     @ObservationIgnored var showComposer: ((ComposeRequest) -> Void)? { didSet { openWaiting() } }
     /// Mail links from other apps, until there is a window and an account to write from.
@@ -186,7 +187,10 @@ final class AppModel {
 
     /// Ends the session. The mail on this Mac goes too, unless the server ended it and the user will sign in again.
     func signOut(erase: Bool) async {
-        guard let service else { return }
+        // Two mailboxes can both hear that the session is over.
+        guard let service, !isLeaving else { return }
+        isLeaving = true
+        defer { isLeaving = false }
         tasks.forEach { $0.cancel() }
         badgeTask?.cancel()
         widgetTask?.cancel()
@@ -212,7 +216,7 @@ final class AppModel {
         startProblem = nil
         undoStack = []
         undoTitle = nil
-        autoArchived = [:]
+        (autoArchived, settingsRead) = ([:], .distantPast)
         Platform.setBadge(0)
         if erase {
             // An open message could otherwise store its text again behind the erasing.
@@ -297,9 +301,9 @@ final class AppModel {
             // A menu in the list is drawn once, so what it says has to be known before.
             for account in accounts where !account.account.disconnected {
                 let asked = Date.now
-                for email in (try? await service.autoArchivedSenders(account: account.id)) ?? [] {
+                for (email, state) in (try? await service.autoArchivedSenders(account: account.id)) ?? [] {
                     let sender = Sender(account: account.id, email: email.lowercased())
-                    if self.service === service, autoArchived[sender].map({ $0.asked < asked }) != false { autoArchived[sender] = (true, asked) }
+                    if self.service === service, autoArchived[sender].map({ $0.asked < asked }) != false { autoArchived[sender] = (state, asked) }
                 }
             }
         }
@@ -397,29 +401,31 @@ final class AppModel {
     // MARK: Auto-archived senders
 
     private struct Sender: Hashable { var account, email: String }
-    private var autoArchived: [Sender: (on: Bool, asked: Date)] = [:]
-    @ObservationIgnored private var asking: [Sender: Task<Bool, any Error>] = [:]
+    private var autoArchived: [Sender: (state: AutoArchive, asked: Date)] = [:]
+    @ObservationIgnored private var asking: [Sender: Task<AutoArchive, any Error>] = [:]
 
     /// Nil when the server has not been asked.
-    func isAutoArchived(_ message: Message) -> Bool? { autoArchived[Self.sender(of: message)]?.on }
+    func autoArchive(of message: Message) -> AutoArchive? { autoArchived[Self.sender(of: message)]?.state }
 
     /// Asks the server, unless it did so a short while ago. The web app can change it too.
     @discardableResult
-    func learnAutoArchive(_ message: Message) async throws -> Bool {
+    func learnAutoArchive(_ message: Message) async throws -> AutoArchive {
         let sender = Self.sender(of: message)
-        if let known = autoArchived[sender], known.asked.timeIntervalSinceNow > -600 { return known.on }
+        if let known = autoArchived[sender], known.asked.timeIntervalSinceNow > -600 { return known.state }
         guard let service else { throw MailError.signedOut }
-        let asked = Date.now, task = asking[sender] ?? Task { try await service.isAutoArchived(sender.email, account: sender.account) }
+        let asked = Date.now, task = asking[sender] ?? Task { try await service.autoArchive(of: sender.email, account: sender.account) }
         asking[sender] = task
         defer { asking[sender] = nil }
-        let on = try await task.value
+        let state = try await task.value
         // The user can have changed it meanwhile.
-        if let known = autoArchived[sender], known.asked > asked { return known.on }
-        autoArchived[sender] = (on, asked)
-        return on
+        if let known = autoArchived[sender], known.asked > asked { return known.state }
+        if self.service === service { autoArchived[sender] = (state, asked) }
+        return state
     }
 
-    func noteAutoArchive(_ on: Bool, _ email: String, account: String) { autoArchived[Sender(account: account, email: email.lowercased())] = (on, .now) }
+    func noteAutoArchive(_ on: Bool, _ email: String, account: String) {
+        if accounts.contains(where: { $0.id == account }) { autoArchived[Sender(account: account, email: email.lowercased())] = (on ? .on : .off, .now) }
+    }
     private static func sender(of message: Message) -> Sender { Sender(account: message.accountId, email: Address(message.sender).email.lowercased()) }
 
     private func observeBadge() {

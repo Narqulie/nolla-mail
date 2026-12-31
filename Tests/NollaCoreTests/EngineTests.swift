@@ -429,6 +429,26 @@ private final class Events: @unchecked Sendable {
         #expect(made.count { $0.what == "threads" } == 2 && made.count { $0.what == "changes" } > 5, "\(made)")
     }
 
+    /// The device slept while a conversation got a reply. Whether it is still muted stands in the last change, after the reply is here.
+    @Test(arguments: [true, false]) func aReplyIsArchivedOnlyWhenTheConversationIsStillMuted(isMuted: Bool) async throws {
+        @Sendable func patch(_ id: String, _ thread: String, _ fields: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(thread)"},"fields":{\#(fields)}}"# }
+        let host = host, reply = patch("reply", "t", #""receivedAtMs":\#(MailDatabase.nowMs),"read":false,"roles":["inbox"]"#)
+        try await db.setLabels([MailLabel(id: "L", name: MailDatabase.mutedLabel, type: "user")], account: "a")
+        try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(patch("old", "t", #""receivedAtMs":1,"roles":[],"labelIds":["L"]"#).utf8))], bodies: [], account: "a", in: $0) }
+        _ = try await requests(minutes: 3, listing: false) { _, path in
+            if path.hasSuffix("threads") { return (200, #"{"threads":[{"messages":[{"id":"reply","labelIds":["INBOX"]}]}]}"#) }
+            if path.hasSuffix("hydration") { return (200, #"{"changes":[\#(reply)],"bodies":[],"unresolved":[]}"#) }
+            guard path.hasSuffix("changes") else { return (503, "") }
+            let page = StubServer.requests(host).count { $0.hasSuffix("changes") }
+            let change = [1: patch("other", "o", #""receivedAtMs":2,"roles":[]"#), 2: reply, 3: patch("old", "t", #""labelIds":[\#(isMuted ? "\"L\"" : "")]"#)][page] ?? ""
+            return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(change)]"#).replacing(#""roundComplete":true"#, with: #""roundComplete":\#(page >= 3)"#))
+        }
+        let changes = try await db.pool.read { try NollaCore.Operation.fetchAll($0, sql: "SELECT * FROM operation ORDER BY seq") }
+        #expect(changes.map(\.change) == (isMuted ? [.archive, .label(id: "L", present: true)] : []) && changes.allSatisfy { $0.targets == ["reply"] })
+        #expect(events.new == (isMuted ? [] : ["reply"]))
+        #expect(try await db.message(anyOf: ["reply"], account: "a")?.inbox == !isMuted)
+    }
+
     /// Mail of the night is told of once, when all of it is here, and mail that was found by a search is not told of at all.
     @Test func mailOfTheNightIsToldOfOnce() async throws {
         @Sendable func patch(_ id: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"receivedAtMs":\#(id == "m2" ? 999 : 1000),"read":false,"roles":["inbox"]}}"# }
