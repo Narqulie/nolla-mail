@@ -263,7 +263,12 @@ public struct ChatSummary: Decodable, Hashable, Sendable, Identifiable {
 
 /// Why a rule acted on a message.
 public struct RuleRun: Decodable, Hashable, Sendable, Identifiable {
-    public struct Rule: Decodable, Hashable, Sendable { public var id, name: String }
+    public struct Rule: Decodable, Hashable, Sendable {
+        public var id, name: String
+        /// Set for the rules that every Inbox Zero has.
+        public var systemType: String?
+        public var enabled: Bool?
+    }
     public struct Action: Decodable, Hashable, Sendable { public var type: String; public var label: String? }
     public var id, status: String
     public var reason: String?
@@ -387,11 +392,23 @@ extension MailService {
 
     /// The rules that acted on these messages, by message id.
     public func ruleRuns(for messages: [Message]) async throws -> [String: [RuleRun]] {
+        try await sorting(of: messages).mapValues { $0.filter { $0.rule != nil } }.filter { !$0.value.isEmpty }
+    }
+
+    /// The rules of a mailbox that are on.
+    public func rules(account: String) async throws -> [RuleRun.Rule] {
+        let all: [RuleRun.Rule] = try await server.get("/api/user/rules", account: account)
+        return all.filter { $0.enabled != false }
+    }
+
+    /// What came of sorting these messages, by message id. A message that no rule fits has a run without a rule, and one that has
+    /// not been sorted has none.
+    public func sorting(of messages: [Message]) async throws -> [String: [RuleRun]] {
         guard let account = messages.first?.accountId else { return [:] }
         struct Answer: Decodable { var rulesMap: [String: [RuleRun]] }
         let answer: Answer = try await server.get("/api/user/executed-rules/batch", account: account,
                                                   query: ["messageIds": messages.suffix(50).map(\.id).joined(separator: ",")])
-        return answer.rulesMap.mapValues { $0.filter { $0.rule != nil } }.filter { !$0.value.isEmpty }
+        return answer.rulesMap
     }
 
     /// Asks the server to research the sender on the public web.

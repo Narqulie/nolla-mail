@@ -271,9 +271,9 @@ struct LocalStackTests {
         // A sender's new mail can skip the inbox, and stop doing so.
         let sender = "news@example.org"
         try await service.setAutoArchive(true, for: sender, account: account)
-        #expect(try await service.isAutoArchived(sender, account: account))
+        #expect(try await service.autoArchive(of: sender, account: account) == .on)
         try await service.setAutoArchive(false, for: sender, account: account)
-        #expect(try await !service.isAutoArchived(sender, account: account))
+        #expect(try await service.autoArchive(of: sender, account: account) == .off)
         #expect(try await service.unsubscribeOptions(for: sent).links.isEmpty)
     }
 

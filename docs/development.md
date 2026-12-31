@@ -67,6 +67,23 @@ xcrun devicectl device install app --device <udid> build/Device/Build/Products/R
 - TestFlight: raise `CURRENT_PROJECT_VERSION`, archive, export with the method `app-store-connect` and upload. A build works for 90 days.
 - With a push key the server wakes the app when a mailbox changes, and tells by itself of mail to reply to and of login codes. The same mail can then have two notifications. The one with a `messageId` is the server's, and it goes when Nolla has its own (`tidyNotifications`). A login code from the server does not say which message it is from, so there the two stay.
 - The share extension (`Sources/Share`) writes what it gets into the app group `group.com.narqulie.nolla` and opens the app with a `nolla-share:` link that carries nothing. `PhoneRoot` looks for it whenever the app comes to the front, and the message deletes the copies once it has read them. A device build needs a profile with that group, which a wildcard profile does not have.
+- The actions for Siri and Shortcuts (`Phone/Intents.swift`) are only on the iPhone. Xcode writes down what they are for the system, and `swift build`, which builds the Mac app, does not.
+
+## Spotlight
+
+Triggers put every message that is new, changed or gone into the table `spotlight`, and `Spotlight.swift` works that queue off. Whatever changes what a message shows there must be in the update trigger too. Signing out empties the index.
+
+## Find in a conversation
+
+Every open message is a web process of its own, and an iPhone has no room for many. So `PageReader` reads the messages one after the other in one hidden page, `Finder` counts the hits in what it read, and only the message with the current hit opens. `MailWebView.findScript` does both the reading and the marking, so that the two agree. The marks are CSS highlights, which leave the page as it is. Text in a drawing (SVG) is counted, but WebKit does not mark it.
+
+On the Mac single letters are commands. `Finder.held` keeps what is typed before the field has the cursor.
+
+## Notifications
+
+New mail comes before the server has sorted it, and iOS can put the app to sleep at any time. So `AppModel.notify` first hands the system a notification for 20 seconds later, and `MailService.sort` then asks the server until it knows the rules. The answer replaces that notification or takes it back. The system keeps a waiting notification when another of the same name is shown, so it has to be removed first.
+
+`NotifyChoices.suggested` gives the levels until the user changes them: by kind for Inbox Zero's own rules, by the words in the name for others. The choices are in the settings of the app, not in the database, and go when the user signs out.
 
 ## Mail HTML
 
@@ -94,6 +111,8 @@ NOLLA_SERVER=http://localhost:3017 NOLLA_COOKIE="$(cat /tmp/nolla-cookie)" dist/
 A debug build has a bundle id of its own, `com.narqulie.nolla.debug`, so its settings stay apart from those of the installed app.
 
 A build signed with an Apple Development certificate is not notarized. Put into `/Applications` over the copy from Homebrew, it does not start until you answer macOS, which asks whether to open it. The question can stand behind other windows, and Nolla shows nothing until then.
+
+`scripts/check-server.sh` does all of this by itself for the newest published Inbox Zero, with the `main` branch of this repository. It says `OK:` or `ALERT:`, and nothing is left running. Run it before a server is updated.
 
 The stack does not decode non-English subjects and file names the way Gmail does, so they look garbled there.
 

@@ -169,11 +169,7 @@ extension MailDatabase {
     /// Queues a change for messages of one account and shows it at once.
     @discardableResult
     public func enqueue(_ change: Change, messages: [String], account: String) async throws -> String {
-        let intent: [String: Any] = [
-            "kind": "metadata", "change": change.json,
-            "targets": messages.map { ["accountId": account, "messageId": $0] },
-        ]
-        return try await enqueue(change, targets: messages, intent: intent, account: account)
+        try await enqueue(change, targets: messages, intent: Self.intent(change, messages: messages, account: account), account: account)
     }
 
     @discardableResult
@@ -194,19 +190,65 @@ extension MailDatabase {
         return try await enqueue(.send, targets: mail.draftMessageIds, intent: intent, account: account, session: mail.sessionId)
     }
 
+    /// The label of conversations whose new mail stays out of the inbox. Gmail keeps "Muted" for itself and has no way in to its own mute.
+    public static let mutedLabel = "Muted Conversations"
+
+    /// Which of these messages look muted: they are in the inbox without the label, and an older one of the conversation has it.
+    /// What this device knows can be out of date, since the user may have unmuted elsewhere. So they are held until the server says.
+    func muted(among messages: Set<String>, account: String, in db: Database) throws -> [String: [String]] {
+        guard !messages.isEmpty else { return [:] }
+        let labels = try String.fetchAll(db, sql: """
+            SELECT json_extract(j.value, '$.id') FROM account a, json_each(a.labels) j WHERE a.id = ? AND json_extract(j.value, '$.name') = ? COLLATE NOCASE
+            """, arguments: [account, Self.mutedLabel])
+        var found: [String: [String]] = [:]
+        for label in labels {
+            // Mail with the label itself is not new, only new on this device. In the inbox it was put back there.
+            found[label] = try SQLRequest<String>("""
+                SELECT m.id FROM message m WHERE m.accountId = \(account) AND m.id IN \(Array(messages)) AND m.inbox = 1
+                AND NOT EXISTS (SELECT 1 FROM messageLabel l WHERE l.messagePk = m.pk AND l.labelId = \(label))
+                AND EXISTS (SELECT 1 FROM message o INDEXED BY message_thread JOIN messageLabel l ON l.messagePk = o.pk
+                    WHERE o.accountId = m.accountId AND o.threadId = m.threadId AND l.labelId = \(label))
+                """).fetchAll(db)
+        }
+        return found
+    }
+
+    /// Archives the held mail of a conversation if the labels that the server has on it say that it is muted. Returns what is left
+    /// to tell of.
+    func settle(_ threadId: String, labels: Set<String>, account: String, in db: Database) throws -> [Message] {
+        let held = try SQLRequest<String>("SELECT id FROM message JOIN heldMail ON messagePk = pk WHERE accountId = \(account) AND threadId = \(threadId)").fetchSet(db)
+        try db.execute(literal: "DELETE FROM heldMail WHERE messagePk IN (SELECT pk FROM message WHERE accountId = \(account) AND threadId = \(threadId))")
+        // The user can have unmuted it here meanwhile, which the server does not know yet.
+        for (label, messages) in try muted(among: held, account: account, in: db) where labels.contains(label) && !messages.isEmpty {
+            // With the label on the newest mail too, the conversation stays muted when the older mail is gone.
+            for change in [Change.archive, .label(id: label, present: true)] {
+                try enqueue(change, targets: messages, intent: Self.intent(change, messages: messages, account: account), account: account, in: db)
+            }
+        }
+        return try unread(among: held, account: account, in: db)
+    }
+
+    private static func intent(_ change: Change, messages: [String], account: String) -> [String: Any] {
+        ["kind": "metadata", "change": change.json, "targets": messages.map { ["accountId": account, "messageId": $0] }]
+    }
+
     private func enqueue(_ change: Change, targets: [String], intent: [String: Any], account: String, session: String? = nil) async throws -> String {
+        nonisolated(unsafe) let intent = intent
+        return try await pool.write { db in try self.enqueue(change, targets: targets, intent: intent, account: account, session: session, in: db) }
+    }
+
+    @discardableResult
+    private func enqueue(_ change: Change, targets: [String], intent: [String: Any], account: String, session: String? = nil, in db: Database) throws -> String {
         let id = UUID().uuidString.lowercased()
         let payload = Server.json([
             "key": ["accountId": account, "operationId": id],
             "session": ["accountId": account, "generation": "nolla"],
             "authority": "backend", "payloadHash": id, "intent": intent,
         ])
-        try await pool.write { db in
-            try db.execute(sql: "INSERT INTO operation (id, accountId, change, targets, payload) VALUES (?, ?, ?, ?, ?)",
-                           arguments: [id, account, try Self.encode(change), try Self.encode(targets), payload])
-            if let session { try db.execute(sql: "UPDATE keptMessage SET operationId = ? WHERE id = ?", arguments: [id, session]) }
-            try self.refresh(targets, account: account, in: db)
-        }
+        try db.execute(sql: "INSERT INTO operation (id, accountId, change, targets, payload) VALUES (?, ?, ?, ?, ?)",
+                       arguments: [id, account, try Self.encode(change), try Self.encode(targets), payload])
+        if let session { try db.execute(sql: "UPDATE keptMessage SET operationId = ? WHERE id = ?", arguments: [id, session]) }
+        try refresh(targets, account: account, in: db)
         return id
     }
 

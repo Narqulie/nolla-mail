@@ -10,8 +10,8 @@ struct PhoneRoot: View {
     @SceneStorage("account") private var savedAccount = ""
     @State private var showsList = true
     @State private var composing: ComposeRequest?
-    /// A message to open once the sheet in front of it is gone.
-    @State private var next: ComposeRequest?
+    /// Messages to open once the sheet in front of them is gone.
+    @State private var next: [ComposeRequest] = []
     /// What another app shared, while the user says which mailbox it goes from.
     @State private var shared: SharedMail?
     /// The one a message was opened for. It is there until the message has read it.
@@ -40,32 +40,51 @@ struct PhoneRoot: View {
         .sheet(isPresented: Bindable(model.assistant).isOpen, onDismiss: composeNext) {
             AssistantView(window: model, model: model.assistant).padding(.top, 8).presentationDragIndicator(.visible).environment(app)
         }
-        .sheet(item: $composing) { PhoneComposer(request: $0).environment(app) }
+        .sheet(item: $composing, onDismiss: composeNext) { PhoneComposer(request: $0).environment(app) }
         // Files are in a draft of one mailbox, so it is chosen before they go there.
         .confirmationDialog("Send From", isPresented: Binding { shared != nil } set: { if !$0 { leaveShared() } }, titleVisibility: .visible, presenting: shared) { mail in
             ForEach(app.accounts) { account in Button(account.account.email) { compose(mail, from: account.id) } }
         }
         .onChange(of: phase) { if phase == .active { takeShared() } }
-        .onChange(of: composing?.id) { if composing == nil { takeShared() } }
+        .onChange(of: composing?.id) { if composing == nil {
+            takeShared()
+            Task {
+                // A conversation that opens while the message still slides away gets its buttons twice.
+                while Platform.showsSheet { try? await Task.sleep(for: .milliseconds(100)) }
+                takePendingThread()
+                takePendingSearch()
+            }
+        } }
         .onAppear {
             app.showComposer = { request in
-                guard model.panel != nil || model.assistant.isOpen else { return composing = request }
-                next = request
+                guard composing != nil || model.panel != nil || model.assistant.isOpen else { return composing = request }
+                next.append(request)
+                if composing != nil { app.show(Toast(text: "Send or close this message first. The new one opens then.", isError: true)) }
                 model.panel = nil
                 model.assistant.isOpen = false
             }
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.start()
             takePendingThread()
+            takePendingSearch()
             takeShared()
         }
         .onChange(of: app.accounts) {
             model.observe()
             takeShared()
             takePendingThread()
+            takePendingSearch()
         }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
         .onChange(of: app.pendingThread) { takePendingThread() }
+        .onChange(of: app.pendingSearch) { takePendingSearch() }
+        .modifier(SpotlightAnswers())
+        // From the widget.
+        .onOpenURL { url in
+            guard url.scheme == "nolla", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "thread" else { return }
+            let values = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }) { $1 }
+            if let account = values["account"], let id = values["id"], app.accounts.isEmpty || app.accounts.contains(where: { $0.id == account }) { app.open(ThreadID(accountId: account, threadId: id)) }
+        }
         .onChange(of: model.opened) {
             guard model.opened != nil else { return }
             showsList = true
@@ -85,8 +104,7 @@ struct PhoneRoot: View {
     }
 
     private func composeNext() {
-        composing = next ?? composing
-        next = nil
+        if composing == nil, !next.isEmpty { composing = next.removeFirst() }
     }
 
     private func takeShared() {
@@ -120,8 +138,16 @@ struct PhoneRoot: View {
         app.openComposer(ComposeRequest(accountId: account, shared: mail, in: folder))
     }
 
+    private func takePendingSearch() {
+        guard app.pendingSearch != nil else { return }
+        guard composing == nil else { return app.show(Toast(text: "Send or close this message first. The search opens then.", isError: true)) }
+        (model.panel, model.assistant.isOpen, model.searchOptionsOpen, model.editingTab, showsList) = (nil, false, false, nil, true)
+        model.takePendingSearch()
+    }
+
     private func takePendingThread() {
-        if app.pendingThread != nil { composing = nil }
+        guard app.pendingThread != nil else { return }
+        guard composing == nil else { return app.show(Toast(text: "Send or close this message first. The conversation opens then.", isError: true)) }
         model.takePendingThread()
     }
 }
@@ -146,7 +172,8 @@ private struct Mailboxes: View {
             Section {
                 ForEach(Mailbox.allCases, id: \.self) { box in
                     row(box.title, box.icon, .mailbox(box), count: box == .inbox ? model.unread[""] ?? 0 : 0)
-                    if box == .sent { row("Scheduled", "calendar.badge.clock", .scheduled) }
+                    if box == .sent { row("Send Later", Symbol.sendLater, .scheduled) }
+                    if box == .all { row("Attachments", "paperclip", .attachments) }
                 }
             }
             if !model.labels.isEmpty {
@@ -156,6 +183,9 @@ private struct Mailboxes: View {
         .washed()
         .navigationTitle("Mailboxes")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Settings", systemImage: "gearshape") { showsSettings = true } } }
+        // A search or a conversation from outside is behind it.
+        .onChange(of: model.searchText) { showsSettings = false }
+        .onChange(of: model.opened) { showsSettings = false }
         .sheet(isPresented: $showsSettings) {
             SettingsView().navigationTitle("Settings")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
@@ -170,7 +200,7 @@ private struct Mailboxes: View {
             open()
         } label: {
             HStack {
-                Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(.tint) }
+                Label { Text(title) } icon: { Symbol(name: icon).foregroundStyle(.tint) }
                 Spacer()
                 if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
                 Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
@@ -188,7 +218,9 @@ private struct PhoneList: View {
 
     var body: some View {
         Group {
-            if model.place == .scheduled, !model.isSearching { ScheduledList(model: model).topBar { EmptyView() } } else { ThreadList(model: model) }
+            if model.isSearching { ThreadList(model: model) } else if model.place == .scheduled { ScheduledList(model: model).topBar { EmptyView() } } else if model.place == .attachments {
+                FileList(model: model)
+            } else { ThreadList(model: model) }
         }
         .washed()
         .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
@@ -222,7 +254,7 @@ private struct PhoneList: View {
                         Spacer()
                     }
                     Menu("More", systemImage: "ellipsis") {
-                        ForEach([MailAction.label, .move, .toggleStar, .moveToInbox, .spam], id: \.self) { action in
+                        ForEach([MailAction.label, .move, .toggleStar, .moveToInbox, .mute, .spam], id: \.self) { action in
                             Button(model.title(of: action), systemImage: action.icon) { act(action) }
                         }
                     }
@@ -282,7 +314,10 @@ private struct PhoneThread: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.openThread, initial: true) { if let open = model.openThread { thread = open } }
-        .task(id: thread?.id) { model.readSoon() }
+        .task(id: thread?.id) {
+            model.readSoon()
+            await model.learnSender()
+        }
         .overlay(alignment: .bottom) { ToastView() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -293,7 +328,7 @@ private struct PhoneThread: View {
                 Menu("More", systemImage: "ellipsis") {
                     Section { UndoButton() }
                     ForEach([[MailAction.toggleRead, .toggleStar], [.label, .move, model.leaveOrReturn == .archive ? .moveToInbox : .archive, .spam],
-                             [.unsubscribe, .autoArchive], [.translate, .print]], id: \.self) { group in
+                             [.mute, .unsubscribe, .autoArchive], [.find, .translate, .print]], id: \.self) { group in
                         Section { ForEach(group, id: \.self) { button($0) } }
                     }
                 }
@@ -313,8 +348,9 @@ private struct PhoneThread: View {
     }
 
     private func button(_ action: MailAction) -> some View {
-        Button(model.title(of: action), systemImage: action.icon) {
-            model.run(action)
+        let title = model.title(of: action)
+        return Button(title, systemImage: action.icon) {
+            model.run(action, shown: title)
             // An unread conversation is one to come back to.
             if action == .toggleRead { model.selection = [] }
         }

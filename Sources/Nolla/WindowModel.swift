@@ -10,6 +10,8 @@ enum Place: Hashable {
     case label(String)
     /// Messages the server will send later. They are not in the local store.
     case scheduled
+    /// The files of all mail. The list of conversations then holds only the one that is open.
+    case attachments
     /// Conversations the assistant or a notification pointed at.
     case picked([ThreadID])
 
@@ -17,7 +19,8 @@ enum Place: Hashable {
         switch self {
         case .mailbox(let box): box.title
         case .label(let name): name
-        case .scheduled: "Scheduled"
+        case .scheduled: "Send Later"
+        case .attachments: "Attachments"
         case .picked(let ids): ids.count == 1 ? "Conversation" : "From the Assistant"
         }
     }
@@ -101,6 +104,7 @@ final class WindowModel {
     private var hidden: [Mailbox: Lookup] = [:]
     private var hiddenBox: Mailbox? { if case .mailbox(let box) = place, [.spam, .trash].contains(box) { box } else { nil } }
     private(set) var unread: [String: Int] = [:]
+    let finder = Finder()
     /// The address of the link under the pointer.
     var hoveredLink = ""
     var selection: Set<ThreadID> = [] { didSet { if selection != oldValue { selectionChanged() } } }
@@ -125,6 +129,15 @@ final class WindowModel {
 
     func open(_ id: ThreadID) {
         (opened, keep) = (id, id)
+        observe()
+        selection = [id]
+    }
+
+    /// Opens a conversation beside the list of files, or on top of it.
+    func show(threadOf message: Message) {
+        let id = ThreadID(accountId: message.accountId, threadId: message.threadId)
+        guard opensSelection else { return open(id) }
+        keep = id
         observe()
         selection = [id]
     }
@@ -194,6 +207,7 @@ final class WindowModel {
                 }
             case .picked(let ids): parts[state.id] = .threads(ids.filter { $0.accountId == state.id }.map(\.threadId))
             case .scheduled: break
+            case .attachments: parts[state.id] = .any([])
             }
         }
         return ListQuery(parts: parts)
@@ -217,6 +231,14 @@ final class WindowModel {
             do { for id in ids { try await service.completeThread(id) } } catch { if !known { app.show(error) } }
             if !known { turn() }
         }
+    }
+
+    /// Shows the search that was asked for outside the window. At the start it waits for the accounts.
+    func takePendingSearch() {
+        guard let text = app.pendingSearch, !app.accounts.isEmpty else { return }
+        app.pendingSearch = nil
+        selection = []
+        searchText = text
     }
 
     /// Opens the conversation of a notification. At the start it waits for the accounts.
@@ -432,7 +454,6 @@ final class WindowModel {
             self.keep = nil
             observe()
         }
-        if opensSelection { readSoon() }
     }
 
     /// Marks the open conversation as read, unless it is left at once.
@@ -462,14 +483,15 @@ final class WindowModel {
     /// The first button: out of the inbox, or back into it from a place where mail has left it.
     var leaveOrReturn: MailAction { [.mailbox(.trash), .mailbox(.spam), .mailbox(.archive), .mailbox(.snoozed)].contains(place) ? .moveToInbox : .archive }
 
-    func run(_ action: MailAction) {
+    /// `shown` is the name the action had where the user chose it.
+    func run(_ action: MailAction, shown: String? = nil) {
         let threads = selectedThreads
         let messages = threads.flatMap(\.messages)
         let count = threads.count == 1 ? "" : " \(threads.count) conversations"
-        func leave(_ change: Change, _ targets: [Message], _ title: String, then next: Step? = nil) {
+        func leave(_ change: Change, _ targets: [Message], _ title: String, then next: [Step] = []) {
             guard !targets.isEmpty else { return }
             advance()
-            app.perform([Step(change, targets)] + (next.map { [$0] } ?? []), toast: title + count, name: change.name)
+            app.perform([Step(change, targets)] + next, toast: title + count, name: change.name)
         }
         switch action {
         case .archive where threads.isEmpty, .moveToInbox where threads.isEmpty: break
@@ -478,12 +500,12 @@ final class WindowModel {
             if inbox.isEmpty { app.show(Toast(text: "Already archived.")) } else { leave(.archive, inbox, "Archived") }
         case .moveToInbox:
             let trash = messages.filter(\.trash), spam = messages.filter(\.spam)
-            if !trash.isEmpty { leave(.restore, trash, "Restored", then: Step(.unarchive, trash.filter { !$0.sent })) } else if !spam.isEmpty {
+            if !trash.isEmpty { leave(.restore, trash, "Restored", then: [Step(.unarchive, trash.filter { !$0.sent })] + unmuting(threads)) } else if !spam.isEmpty {
                 // The server takes the whole conversation out of spam and into the inbox, the user's own replies too.
-                leave(.spam(false), spam, "Not spam", then: Step(.archive, spam.filter(\.sent)))
+                leave(.spam(false), spam, "Not spam", then: [Step(.archive, spam.filter(\.sent))] + unmuting(threads))
             } else {
                 let mail = messages.filter { !$0.inbox && !$0.sent && !$0.draft }
-                if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox") }
+                if mail.isEmpty { app.show(Toast(text: messages.contains(where: \.inbox) ? "Already in the inbox." : "Mail you wrote does not go to the inbox.")) } else { leave(.unarchive, mail, "Moved to inbox", then: unmuting(threads)) }
             }
         case .trash:
             let mail = messages.filter { !$0.trash && !$0.draft }
@@ -501,10 +523,11 @@ final class WindowModel {
                 app.perform(.starred(true), on: threads.filter { !$0.starred }.map(\.newest))
             } else { app.perform(.starred(false), on: messages.filter(\.starred)) }
         case .snooze: if !threads.isEmpty { panel = .snooze }
+        case .mute: toggleMute()
         case .label: if !threads.isEmpty { panel = .labels }
         case .move: if !threads.isEmpty { panel = .move }
         case .unsubscribe: askUnsubscribe()
-        case .autoArchive: toggleAutoArchive()
+        case .autoArchive: toggleAutoArchive(shown: shown)
         case .print:
             guard let thread = openThread else { return }
             Task { await Printer.print(thread, from: window) }
@@ -512,6 +535,7 @@ final class WindowModel {
             guard let thread = openThread, let message = thread.messages.last(where: { !$0.draft }) else { return }
             answer(message, action)
         case .translate: translate()
+        case .find: if openThread != nil { finder.open() }
         case .assistant: assistant.isOpen.toggle()
         case .compose: app.openComposer(ComposeRequest(accountId: accountId))
         case .search: searchFocused = true
@@ -519,9 +543,9 @@ final class WindowModel {
         }
     }
 
-    func run(_ action: MailAction, on ids: Set<ThreadID>) {
+    func run(_ action: MailAction, on ids: Set<ThreadID>, shown: String? = nil) {
         selection = ids
-        run(action)
+        run(action, shown: shown)
         // A selection stays only where it is the open conversation, or while a panel asks what to do with it.
         if !opensSelection, opened == nil, panel == nil { selection = [] }
     }
@@ -535,9 +559,17 @@ final class WindowModel {
     func title(of action: MailAction) -> String { title(of: action, for: selection) }
 
     func title(of action: MailAction, for ids: Set<ThreadID>) -> String {
+        if action == .autoArchive, let message = incoming(in: rows.filter { ids.contains($0.id) }.flatMap(\.threads) + (ids == selection ? selectedThreads : [])) {
+            return switch app.autoArchive(of: message) {
+            case .on: "Stop Auto-Archiving Sender"
+            case .filter: Self.byFilter
+            case .off, nil: action.title
+            }
+        }
         if action == .translate, let thread = openThread, translations[thread.id] != nil { return "Show Original" }
-        guard !ids.isEmpty, action == .toggleRead || action == .toggleStar else { return action.title }
+        guard !ids.isEmpty, [.toggleRead, .toggleStar, .mute].contains(action) else { return action.title }
         let picked = rows.filter { ids.contains($0.id) }.flatMap(\.threads)
+        if action == .mute { return !picked.isEmpty && picked.allSatisfy(isMuted) ? "Unmute" : "Mute" }
         if action == .toggleRead { return picked.contains(where: \.unread) ? "Mark as Read" : "Mark as Unread" }
         return picked.contains { !$0.starred } ? "Add Star" : "Remove Star"
     }
@@ -552,6 +584,42 @@ final class WindowModel {
         advance()
         app.perform(.snooze(untilMs: Int64(date.timeIntervalSince1970 * 1000)), on: messages,
                     title: "Snoozed until \(date.formatted(.dateTime.weekday().hour().minute()))")
+    }
+
+    // MARK: Muting
+
+    /// New mail of a muted conversation goes past the inbox, on every device: the label says which conversations are.
+    func isMuted(_ thread: ThreadSummary) -> Bool {
+        id(of: MailDatabase.mutedLabel, account: thread.id.accountId).map(thread.labelIds.contains) ?? false
+    }
+
+    private func unmuting(_ threads: [ThreadSummary]) -> [Step] {
+        Dictionary(grouping: threads.filter(isMuted), by: \.id.accountId).compactMap { account, threads in
+            id(of: MailDatabase.mutedLabel, account: account).map { Step(.label(id: $0, present: false), threads.flatMap(\.messages).filter { !$0.draft }) }
+        }
+    }
+
+    private func toggleMute() {
+        let threads = selectedThreads, count = threads.count == 1 ? "" : " \(threads.count) conversations"
+        guard !threads.isEmpty, let service = app.service else { return }
+        if threads.allSatisfy(isMuted) { return app.perform(unmuting(threads), toast: "Unmuted\(count)", name: "Unmute") }
+        let messages = Dictionary(grouping: threads.flatMap(\.messages).filter { !$0.draft }, by: \.accountId)
+        if threads.contains(where: { $0.messages.contains(where: \.inbox) }) { advance() }
+        Task {
+            do {
+                var steps: [Step] = []
+                for (account, messages) in messages {
+                    var label = id(of: MailDatabase.mutedLabel, account: account)
+                    if label == nil {
+                        try await service.createLabel(MailDatabase.mutedLabel, account: account)
+                        label = try await service.labelId(MailDatabase.mutedLabel, account: account)
+                    }
+                    guard let label else { throw MailError.server("The server did not make the label \(MailDatabase.mutedLabel).") }
+                    steps += [Step(.label(id: label, present: true), messages), Step(.archive, messages.filter(\.inbox))]
+                }
+                app.perform(steps, toast: "Muted\(count). New replies skip the inbox.", name: "Mute")
+            } catch { app.show(error) }
+        }
     }
 
     /// The labels that all mailboxes of the selection have, so that what is done with one reaches all of it.
@@ -664,8 +732,9 @@ final class WindowModel {
     // MARK: Senders
 
     /// The newest mail of the sender the selection is about, or nil when it is about several.
-    private var incoming: Message? {
-        let all = selectedThreads.compactMap { $0.messages.last { !$0.sent && !$0.draft } }
+    private var incoming: Message? { incoming(in: selectedThreads) }
+    private func incoming(in threads: [ThreadSummary]) -> Message? {
+        let all = threads.compactMap { $0.messages.last { !$0.sent && !$0.draft } }
         return Set(all.map { Address($0.sender).email.lowercased() }).count == 1 ? all.first : nil
     }
 
@@ -695,8 +764,13 @@ final class WindowModel {
     }
 
     func block(_ prompt: SenderPrompt, archive: Bool) {
-        setAutoArchive(true, prompt.address, account: prompt.message.accountId)
-        if archive { Task { await archiveAll(from: prompt) } }
+        Task {
+            // Where a filter does it already, a second one could not be taken away again without the first.
+            do {
+                if try await app.learnAutoArchive(prompt.message) == .filter { sayFilter(prompt.address) } else { setAutoArchive(true, prompt.address, account: prompt.message.accountId) }
+            } catch { app.show(error) }
+            if archive { await archiveAll(from: prompt) }
+        }
     }
 
     private func archiveAll(from prompt: SenderPrompt) async {
@@ -707,12 +781,41 @@ final class WindowModel {
         app.perform(.archive, on: messages, title: "Archived mail from \(prompt.address.display)")
     }
 
-    private func toggleAutoArchive() {
-        guard let service = app.service, let message = incoming else { return Platform.refuse() }
-        let address = Address(message.sender)
+    private static let byFilter = "Auto-Archived by a Filter"
+    private func sayFilter(_ address: Address) {
+        app.show(Toast(text: "A filter in your mailbox archives mail from \(address.display). You can change it there."), seconds: 12)
+    }
+
+    /// Does what the menu says, also when the server has said something else since the menu was drawn.
+    private func toggleAutoArchive(shown: String?) {
+        guard let message = incoming else { return Platform.refuse() }
+        let address = Address(message.sender), says = shown ?? title(of: .autoArchive), wantsIt = says == MailAction.autoArchive.title
+        if says == Self.byFilter { return sayFilter(address) }
         Task {
-            do { setAutoArchive(!(try await service.isAutoArchived(address.email, account: message.accountId)), address, account: message.accountId) } catch { app.show(error) }
+            do {
+                switch (try await app.learnAutoArchive(message), wantsIt) {
+                case (.filter, _): sayFilter(address)
+                case (.on, true): app.show(Toast(text: "New mail from \(address.display) skips the inbox already."))
+                case (.off, false): app.show(Toast(text: "New mail from \(address.display) stays in the inbox already."))
+                default: setAutoArchive(wantsIt, address, account: message.accountId)
+                }
+            } catch { app.show(error) }
         }
+    }
+
+    /// Asks about the sender of conversations that a menu is opened on.
+    func learnSender(of ids: Set<ThreadID>) {
+        guard let message = incoming(in: rows.filter { ids.contains($0.id) }.flatMap(\.threads)), app.autoArchive(of: message) == nil else { return }
+        Task { _ = try? await app.learnAutoArchive(message) }
+    }
+
+    /// Finds out whether the sender of the open conversation is auto-archived, for the name of the command.
+    func learnSender() async {
+        // Passing over a conversation with the arrow keys asks nothing.
+        if opensSelection { try? await Task.sleep(for: .milliseconds(600)) }
+        guard !Task.isCancelled, openThread != nil, let message = incoming else { return }
+        // Without an answer the command keeps its usual name, and asks again when it is used.
+        _ = try? await app.learnAutoArchive(message)
     }
 
     private func setAutoArchive(_ on: Bool, _ address: Address, account: String) {
@@ -720,16 +823,20 @@ final class WindowModel {
         Task {
             do {
                 try await service.setAutoArchive(on, for: address.email, account: account)
+                app.noteAutoArchive(on, address.email, account: account)
                 app.pushUndo(toast: on ? "New mail from \(address.display) skips the inbox" : "New mail from \(address.display) stays in the inbox",
-                             name: on ? "Auto-Archive" : "Stop Auto-Archive") {
-                    do { try await service.setAutoArchive(!on, for: address.email, account: account) } catch { AppModel.shared.show(error) }
+                             name: on ? "Auto-Archive" : "Stop Auto-Archive") { [app] in
+                    do {
+                        try await service.setAutoArchive(!on, for: address.email, account: account)
+                        app.noteAutoArchive(!on, address.email, account: account)
+                    } catch { app.show(error) }
                 }
             } catch { app.show(error) }
         }
     }
 
     private func id(of label: String, account: String) -> String? {
-        app.accounts.first { $0.id == account }?.labels.first { $0.name == label }?.id
+        app.accounts.first { $0.id == account }?.labels.first { $0.name.localizedCaseInsensitiveCompare(label) == .orderedSame }?.id
     }
 }
 
@@ -745,8 +852,8 @@ struct SenderPrompt: Identifiable {
 
 /// Everything the keyboard, the menu and the toolbar can do to mail. One list, so they never disagree.
 enum MailAction: CaseIterable {
-    case reply, replyAll, forward, archive, moveToInbox, trash, spam, toggleRead, toggleStar, snooze, label, move
-    case unsubscribe, autoArchive, translate, print, assistant, compose, search, undo
+    case reply, replyAll, forward, archive, moveToInbox, trash, spam, toggleRead, toggleStar, snooze, mute, label, move
+    case unsubscribe, autoArchive, translate, find, print, assistant, compose, search, undo
 
     var title: String {
         switch self {
@@ -760,11 +867,13 @@ enum MailAction: CaseIterable {
         case .toggleRead: "Mark as Read"
         case .toggleStar: "Add Star"
         case .snooze: "Snooze…"
+        case .mute: "Mute"
         case .label: "Labels…"
         case .move: "Move…"
         case .unsubscribe: "Unsubscribe or Block…"
-        case .autoArchive: "Auto-Archive Sender On or Off"
+        case .autoArchive: "Auto-Archive Sender"
         case .translate: "Translate"
+        case .find: "Find in Conversation"
         case .print: "Print…"
         case .assistant: "Assistant"
         case .compose: "New Message"
@@ -786,12 +895,13 @@ enum MailAction: CaseIterable {
         case .toggleRead: ["u"]
         case .toggleStar: ["s"]
         case .snooze: ["h"]
+        case .mute: ["m"]
         case .label: ["l"]
         case .move: ["v"]
         case .unsubscribe: ["U"]
         case .autoArchive: ["E"]
         case .translate: ["T"]
-        case .print, .assistant: []
+        case .find, .print, .assistant: []
         case .compose: ["c"]
         case .search: ["/"]
         case .undo: ["z"]
@@ -799,7 +909,7 @@ enum MailAction: CaseIterable {
     }
 
     var hint: String {
-        guard let key = keys.first else { return self == .assistant ? "⌘J" : "⌘P" }
+        guard let key = keys.first else { return self == .assistant ? "⌘J" : self == .find ? "⌘G" : "⌘P" }
         return key.first?.isUppercase == true ? "⇧\(key)" : key.uppercased()
     }
 
@@ -815,11 +925,13 @@ enum MailAction: CaseIterable {
         case .toggleRead: "envelope.badge"
         case .toggleStar: "star"
         case .snooze: "clock"
+        case .mute: "speaker.slash"
         case .label: "tag"
         case .move: "folder"
         case .unsubscribe: "bell.slash"
         case .autoArchive: "archivebox.circle"
         case .translate: "translate"
+        case .find: "text.magnifyingglass"
         case .print: "printer"
         case .assistant: "sparkles"
         case .compose: "square.and.pencil"
@@ -845,9 +957,9 @@ enum MailAction: CaseIterable {
     }
 
     static let menuGroups: [[MailAction]] = [[.reply, .replyAll, .forward], [.archive, .moveToInbox, .trash, .spam],
-                                             [.toggleRead, .toggleStar, .snooze, .label, .move], [.unsubscribe, .autoArchive, .translate]]
+                                             [.toggleRead, .toggleStar, .snooze, .mute, .label, .move], [.unsubscribe, .autoArchive, .translate]]
     /// Starts with the swipe actions, so the two offer the same things first.
     static let contextGroups: [[MailAction]] = [[.archive, .trash, .toggleRead], [.reply, .replyAll, .forward],
-                                                [.toggleStar, .moveToInbox, .spam], [.unsubscribe, .autoArchive]]
+                                                [.toggleStar, .moveToInbox, .mute, .spam], [.unsubscribe, .autoArchive]]
     var needsSelection: Bool { ![.compose, .search, .undo, .assistant].contains(self) }
 }

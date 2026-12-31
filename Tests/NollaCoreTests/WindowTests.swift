@@ -73,6 +73,170 @@ import Testing
         #expect(try await changes(2).map(\.change) == [.label(id: "only-a", present: true), .archive])
     }
 
+    /// New mail of a muted conversation never shows in the inbox, and other mail of the same moment does.
+    @Test func newMailOfAMutedConversationIsArchived() async throws {
+        try await db.setLabels([MailLabel(id: "L", name: "muted conversations", type: "user"), MailLabel(id: "O", name: "Other", type: "user")], account: "a")
+        func bring(_ messages: (id: String, thread: String, label: String)...) async throws -> [String] {
+            let changes = try messages.map { try JSONDecoder().decode(ProviderChange.self, from: Data("""
+                {"kind":"message_patch","key":{"accountId":"a","messageId":"\($0.id)"},"reference":{"conversationId":"\($0.thread)"},
+                "fields":{"read":false,"receivedAtMs":1,"roles":["inbox"],"labelIds":[\($0.label)]}}
+                """.utf8)) }
+            let threads = Set(messages.map(\.thread))
+            return try await db.pool.write { [db] in
+                var told = try db.apply(changes, bodies: [], account: "a", in: $0).map(\.id)
+                for thread in threads { told += try db.settle(thread, labels: ["L"], account: "a", in: $0).map(\.id) }
+                return told
+            }
+        }
+        _ = try await bring(("1", "quiet", ""), ("2", "loud", "\"O\""))
+        // The label comes to a message that is here already, as when another device mutes. What is in the inbox stays there.
+        #expect(try await bring(("1", "quiet", "\"L\"")).isEmpty)
+        #expect(try await self.waiting().isEmpty)
+        #expect(try await bring(("3", "quiet", ""), ("4", "loud", ""), ("5", "new", "")) == ["4", "5"])
+        let waiting = try await waiting()
+        #expect(waiting.map(\.targets) == [["3"], ["3"]] && waiting.map(\.change) == [.archive, .label(id: "L", present: true)])
+        #expect(try await db.message(anyOf: ["3"], account: "a")?.inbox == false)
+        // Muted mail that was put back in the inbox, on a device that sees all of it for the first time.
+        #expect(try await bring(("6", "back", "\"L\""), ("7", "back", "\"L\"")).count == 2)
+        #expect(try await self.waiting().count == 2)
+    }
+
+    @Test func mailOutOfSpamIsUnmuted() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db),
+                           accounts: [.init(account: account, labels: [MailLabel(id: "L", name: "muted conversations", type: "user")], splits: [], preferences: .init())])
+        let json = #"{"kind":"message_patch","key":{"accountId":"a","messageId":"1"},"reference":{"conversationId":"t"},"fields":{"receivedAtMs":1,"roles":["spam"],"labelIds":["L"]}}"#
+        try await db.pool.write { [db] in _ = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: "a", in: $0) }
+        let window = WindowModel(app: app)
+        window.place = .mailbox(.spam)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.selection = Set(window.threads.map(\.id))
+        window.run(.moveToInbox)
+        #expect(try await changes(2).map(\.change).last == .label(id: "L", present: false))
+    }
+
+    @Test func mutingLabelsAndArchivesAndTheInboxUnmutes() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, _ in nil }, database: db),
+                           accounts: [.init(account: account, labels: [MailLabel(id: "L", name: MailDatabase.mutedLabel, type: "user")], splits: [], preferences: .init())])
+        try await add("1", thread: "t", roles: "")
+        try await add("2", thread: "t")
+        func window(_ place: Place) async throws -> WindowModel {
+            let window = WindowModel(app: app)
+            window.place = place
+            window.observe()
+            for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            window.selection = Set(window.threads.map(\.id))
+            return window
+        }
+        let inbox = try await window(.mailbox(.inbox))
+        #expect(inbox.title(of: .mute) == "Mute")
+        inbox.run(.mute)
+        let done = try await changes(2)
+        #expect(done.map(\.change) == [.label(id: "L", present: true), .archive] && done.map(\.targets) == [["1", "2"], ["2"]])
+        let all = try await window(.mailbox(.all))
+        #expect(all.title(of: .mute) == "Unmute")
+        all.run(.moveToInbox)
+        #expect(try await changes(4).suffix(2).map(\.change) == [.unarchive, .label(id: "L", present: false)])
+    }
+
+    @Test func filesOfAllMailAreListed() async throws {
+        func bring(_ id: String, _ roles: String, at: Int, _ files: String) async throws {
+            let change = try JSONDecoder().decode(ProviderChange.self, from: Data(#"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(id)"},"fields":{"subject":"About \#(id)","from":"Ada","receivedAtMs":\#(at),"roles":[\#(roles)],"hasAttachments":true}}"#.utf8))
+            let body = try JSONDecoder().decode(BodyObservation.self, from: Data(#"{"key":{"accountId":"a","messageId":"\#(id)"},"html":"x","attachments":[\#(files)]}"#.utf8))
+            try await db.pool.write { [db] in _ = try db.apply([change], bodies: [body], account: "a", in: $0) }
+        }
+        func file(_ name: String, _ type: String, inline: Bool = false) -> String { #"{"attachmentId":"\#(name)","filename":"\#(name)","mimeType":"\#(type)","size":1,"inline":\#(inline),"contentId":"c"}"# }
+        try await bring("1", "", at: 1, [file("lasku.pdf", "application/octet-stream"), file("logo.png", "image/png", inline: true), file("scan.pdf", "application/pdf", inline: true)].joined(separator: ","))
+        try await bring("2", "\"inbox\"", at: 2, file("photo.HEIC", "image/heic"))
+        try await bring("3", "\"trash\"", at: 3, file("gone.pdf", "application/pdf"))
+        for try await files in db.files(accounts: ["a"]).values(in: db.pool) {
+            #expect(files.map(\.file.filename) == ["photo.HEIC", "lasku.pdf", "scan.pdf"] && files.map(\.kind) == [.image, .pdf, .pdf])
+            #expect(files.filter { $0.matches("LASK") }.count == 1 && files.filter { $0.matches("about 2") }.count == 1 && files.filter { $0.matches("ada") }.count == 3)
+            break
+        }
+        for try await files in db.files(accounts: ["b"]).values(in: db.pool) { #expect(files.isEmpty); break }
+    }
+
+    /// The command says what it will do, does that, and does not ask the server again.
+    @Test(arguments: [true, false]) func autoArchiveSaysWhatItDoes(before: Bool) async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in
+            path.hasSuffix("newsletters") ? (200, before ? #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"# : "{}") : path.hasSuffix("status") ? (200, "{}") : nil
+        }, database: db), accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <News\(at("shop"))>")
+        let window = WindowModel(app: app, opensSelection: false)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let start = "Auto-Archive Sender", stop = "Stop Auto-Archiving Sender"
+        window.open(window.threads[0].id)
+        #expect(window.title(of: .autoArchive) == start)
+        await window.learnSender()
+        #expect(window.title(of: .autoArchive) == (before ? stop : start))
+        window.run(.autoArchive)
+        for _ in 0..<100 where window.title(of: .autoArchive) == (before ? stop : start) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.title(of: .autoArchive) == (before ? start : stop))
+        await window.learnSender()
+        #expect(StubServer.requests(host).count { $0.hasSuffix("newsletters") } == 1 && StubServer.requests(host).count { $0.hasSuffix("status") } == 1)
+    }
+
+    /// The menu of a row in the list has no time to ask.
+    @Test func autoArchivedSendersAreKnownBeforeAMenuOpens() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let filtered = #"{"newsletters":[{"name":"news\#(at("shop"))","autoArchived":{"id":"f"}},{"name":"more\#(at("shop"))"}]}"#
+        let service = MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, filtered) : nil }, database: db)
+        // A filter that the user made is told apart, and only for the sender asked about.
+        #expect(try await service.autoArchive(of: "News\(at("shop"))", account: "a") == .filter)
+        #expect(try await service.autoArchive(of: "more\(at("shop"))", account: "a") == .off)
+        let app = AppModel(service: service, accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        app.refreshSettings()
+        let row = Set(window.threads.map(\.id))
+        for _ in 0..<100 where window.title(of: .autoArchive, for: row) == "Auto-Archive Sender" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.title(of: .autoArchive, for: row) == "Auto-Archived by a Filter")
+        // The server would delete the filter, so nothing is sent.
+        window.run(.autoArchive, on: row, shown: "Auto-Archived by a Filter")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasPrefix("A filter in your mailbox") == true && !StubServer.requests(host).contains { $0.hasSuffix("status") })
+    }
+
+    /// The server can answer while the menu is open. The name on screen counts.
+    @Test(arguments: [true, false]) func autoArchiveGoesByTheNameThatWasShown(isOn: Bool) async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, isOn ? #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"# : "{}") : (200, "{}") }, database: db),
+                           accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app, opensSelection: false)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.open(window.threads[0].id)
+        await window.learnSender()
+        window.run(.autoArchive, shown: isOn ? "Auto-Archive Sender" : "Stop Auto-Archiving Sender")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasSuffix("already.") == true && !StubServer.requests(host).contains { $0.hasSuffix("status") })
+    }
+
+    /// Used before the server has answered, it only ever does what it says, and has nothing to undo when that was so already.
+    @Test func autoArchiveOfAnUnknownSenderNeverStopsIt() async throws {
+        let account = Account(id: "a", email: at("a"), provider: "google", disconnected: false)
+        let app = AppModel(service: MailService(server: StubServer.server(host) { _, path in path.hasSuffix("newsletters") ? (200, #"{"searchedSenderStatus":"AUTO_ARCHIVED"}"#) : nil }, database: db),
+                           accounts: [.init(account: account, labels: [], splits: [], preferences: .init())])
+        try await add("1", thread: "t", from: "Shop <news\(at("shop"))>")
+        let window = WindowModel(app: app)
+        window.observe()
+        for _ in 0..<100 where window.threads.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        window.selection = Set(window.threads.map(\.id))
+        window.run(.autoArchive)
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.text.hasSuffix("already.") == true && app.undoTitle == nil)
+        #expect(window.title(of: .autoArchive) == "Stop Auto-Archiving Sender")
+        #expect(!StubServer.requests(host).contains { $0.hasSuffix("status") })
+    }
+
     @Test func archivedMailCanBeSnoozedFromASearch() async throws {
         try await add("1", thread: "t1", roles: "")
         try await window(search: "newer_than:1d", select: "t1").snooze(until: .now + 3600)
@@ -283,6 +447,56 @@ import Testing
         var photos = SharedMail()
         for name in ["At 12.30.15", "Beach", "a.jpg"] { try photos.add(photo, name: name, in: folder) }
         #expect(photos.files == ["At 12.30.15.jpeg", "Beach.jpeg", "a.jpg"])
+    }
+
+    /// What the system's search has to learn: new mail, changes that show there, and mail that has gone.
+    @Test func spotlightHearsOfEveryChange() async throws {
+        func work() async throws -> (mail: [String], gone: [String]) {
+            var mail: Set<String> = [], gone: Set<String> = []
+            while let batch = try await db.spotlightBatch(limit: 2) {
+                mail.formUnion(batch.mail.map(\.id)); gone.formUnion(batch.gone)
+                try await db.spotlightDone(batch)
+            }
+            return (mail.sorted(), gone.sorted())
+        }
+        _ = try await work()
+        try await add("1", thread: "t", from: "Ada")
+        try await add("2", thread: "t", from: "Bo")
+        try await add("3", thread: "t", roles: "\"trash\"", from: "Cy")
+        #expect(try await work() == (["1", "2"], ["a/3"]))
+        // Reading changes nothing there.
+        try await db.pool.write { try $0.execute(sql: "UPDATE message SET read = 1 - read, inbox = 1 - inbox, starred = 1") }
+        #expect(try await db.spotlightBatch() == nil)
+        try await add("1", thread: "t", roles: "\"spam\"", from: "Ada")
+        try await db.pool.write { try $0.execute(sql: "DELETE FROM message WHERE id = '2'") }
+        // A change that comes while a batch is on its way stays for the next.
+        let batch = try #require(try await db.spotlightBatch())
+        #expect(batch.mail.isEmpty && batch.gone.sorted() == ["a/1", "a/2"])
+        try await add("1", thread: "t", from: "Ada")
+        try await db.spotlightDone(batch)
+        #expect(try await work() == (["1"], []))
+        try await db.spotlightAgain()
+        #expect(try await work().mail == ["1"])
+        try await db.spotlightAgain(["a/1", "a/gone"])
+        #expect(try await work() == (["1"], ["a/gone"]))
+        let item = Spotlight.item(try #require(try await db.message(anyOf: ["1"], account: "a")))
+        #expect(item.uniqueIdentifier == "a/1" && item.attributeSet.title == "(no subject)" && item.attributeSet.authorNames == ["Ada"])
+        try await db.eraseAll()
+        #expect(try await db.spotlightBatch() == nil)
+    }
+
+    @Test func mailFromTheSystemsSearchOpens() async throws {
+        try await add("1", thread: "t1")
+        app.open(spotlight: "a/1")
+        for _ in 0..<100 where app.pendingThread == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.pendingThread == ThreadID(accountId: "a", threadId: "t1"))
+        app.open(spotlight: "a/gone")
+        for _ in 0..<100 where app.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(app.toast?.isError == true)
+        app.pendingSearch = "Ada"
+        let window = WindowModel(app: app)
+        window.takePendingSearch()
+        #expect(window.searchText == "Ada" && app.pendingSearch == nil)
     }
 
     @Test func aRowIsUnreadForWhatIsInTheInbox() async throws {

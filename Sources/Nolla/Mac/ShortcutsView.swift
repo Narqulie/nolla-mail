@@ -4,7 +4,7 @@ import SwiftUI
 /// The single keys and their menu equivalents, from Help > Keyboard Shortcuts or the ? key.
 struct ShortcutsView: View {
     private let moves = [("J, K", "Next, previous conversation"), ("⇧J, ⇧K", "Select more conversations"),
-                         ("⇥, ⇧⇥", "Next, previous tab"), ("⏎", "Open or close a bundle"), ("⎋", "Clear the search or selection"), ("⌘K", "Command palette"), ("⌥⌘F", "Search options"), ("⌘J", "Assistant"), ("⌥⌘⏎", "Continue writing, in a message")]
+                         ("⇥, ⇧⇥", "Next, previous tab"), ("⏎", "Open or close a bundle"), ("⎋", "Clear the search or selection"), ("⌘K", "Command palette"), ("⌥⌘F", "Search options"), ("⌘J", "Assistant"), ("⌘G, ⇧⌘G", "Next, previous hit in a conversation"), ("⌥⌘⏎", "Continue writing, in a message")]
 
     var body: some View {
         Form {

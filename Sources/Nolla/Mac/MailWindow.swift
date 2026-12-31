@@ -13,7 +13,9 @@ struct MailWindow: View {
             Sidebar(model: model).column().navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
         } content: {
             Group {
-                if model.place == .scheduled, !model.isSearching { ScheduledList(model: model) } else { ThreadList(model: model) }
+                if model.isSearching { ThreadList(model: model) } else if model.place == .scheduled { ScheduledList(model: model) } else if model.place == .attachments {
+                    FileList(model: model)
+                } else { ThreadList(model: model) }
             }
             .washed().column()
             .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 560)
@@ -58,15 +60,24 @@ struct MailWindow: View {
             if !savedAccount.isEmpty { model.show(account: savedAccount) }
             model.start()
             model.takePendingThread()
+            model.takePendingSearch()
         }
         .onDisappear { model.stop() }
+        // Also one that has to be read from the database first.
+        .task(id: model.openThread?.id) {
+            model.readSoon()
+            await model.learnSender()
+        }
         // Tabs and labels arrive after the first sync, and change in the web app.
         .onChange(of: app.accounts) {
             model.observe()
             model.takePendingThread()
+            model.takePendingSearch()
         }
         .onChange(of: model.accountId) { savedAccount = model.accountId ?? "" }
         .onChange(of: app.pendingThread) { model.takePendingThread() }
+        .onChange(of: app.pendingSearch) { model.takePendingSearch() }
+        .modifier(SpotlightAnswers())
     }
 
     private var subtitle: String {

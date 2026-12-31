@@ -5,6 +5,7 @@ struct AssistantView: View {
     let window: WindowModel
     @Bindable var model: AssistantModel
     @FocusState private var writing: Bool
+    @State private var sent = Date.distantPast
 
     var body: some View {
         VStack(spacing: 0) {
@@ -134,17 +135,29 @@ struct AssistantView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let problem = model.problem ?? (model.turns.isEmpty ? model.chats.values.first?.problem : nil) { Text(problem).font(.callout).foregroundStyle(.red).lineLimit(4) }
-            HStack(alignment: .bottom, spacing: 8) {
+            HStack(spacing: 8) {
                 TextField(model.scope.count > 1 ? "Ask about all accounts" : "Ask the assistant", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.plain).lineLimit(1...8).focused($writing).onSubmit { model.ask(model.draft) }
+                    // As tall as the button beside it.
+                    #if os(iOS)
+                    .padding(.horizontal, 16).padding(.vertical, 14)
+                    #else
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 16))
-                if model.busy {
-                    Button("Stop", systemImage: "stop.fill") { model.stop() }.help("Stop")
-                } else {
-                    Button("Send", systemImage: "arrow.up") { model.ask(model.draft) }
-                        .buttonStyle(.glassProminent).filledTint().disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).help("Send (Return)")
+                    #endif
+                    .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 25))
+                // One button for both, so that it keeps its size and place.
+                Button {
+                    guard model.busy else {
+                        sent = .now
+                        return model.ask(model.draft)
+                    }
+                    // The second click of a double-click on Send.
+                    if sent.timeIntervalSinceNow < -0.5 { model.stop() }
+                } label: {
+                    Label(model.busy ? "Stop" : "Send", systemImage: model.busy ? "stop.fill" : "arrow.up").frame(width: 20, height: 20)
                 }
+                .buttonStyle(.glassProminent).filledTint().controlSize(.large).help(model.busy ? "Stop" : "Send (Return)")
+                .disabled(!model.busy && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .labelStyle(.iconOnly).buttonBorderShape(.circle)
         }

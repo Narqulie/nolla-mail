@@ -55,7 +55,7 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         // Two names for one thing: the app's own, and the one the server uses.
         center.setNotificationCategories(Set([AppModel.codeCategory, "OTP_CODE"].map {
             UNNotificationCategory(identifier: $0, actions: [UNNotificationAction(identifier: "copy", title: "Copy Code", options: .foreground)], intentIdentifiers: [])
-        }))
+        } + [AppModel.mailActions]))
         Preview.removeOldFiles()
         // A launch in the background shows no window, and the mail still has to be fetched.
         _ = AppModel.shared
@@ -71,12 +71,16 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
     func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
                      fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
         guard let service = AppModel.shared.service else { return done(.noData) }
+        let end = Date.now + 27
         Task {
             await service.catchUp(within: 25)
             // The server tells of some mail a little after Nolla does.
             await AppModel.shared.tidyNotifications()
             // The app sleeps again once iOS hears that it is done, so its notifications go out first.
             try? await Task.sleep(for: .milliseconds(500))
+            // iOS gives half a minute in all. What is not sorted by then, the system shows.
+            await AppModel.shared.finishNotifying(by: end)
+            await AppModel.shared.tidyNotifications()
             done(.newData)
         }
     }
@@ -86,9 +90,10 @@ final class PhoneDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
                                             withCompletionHandler done: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
         let text = Dictionary(uniqueKeysWithValues: info.compactMap { key, value in (key as? String).flatMap { key in (value as? String).map { (key, $0) } } })
+        let action = response.actionIdentifier
         nonisolated(unsafe) let done = done
         Task { @MainActor in
-            Push.act(on: text)
+            if !AppModel.shared.answer(action, sender: text["sender"]) { Push.act(on: text) }
             done()
         }
     }

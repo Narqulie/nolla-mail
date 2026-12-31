@@ -32,15 +32,7 @@ struct ThreadList: View {
             .listStyle(.inset)
             .contextMenu(forSelectionType: ThreadID.self) { ids in
                 if !ids.isEmpty {
-                    ForEach(MailAction.contextGroups, id: \.self) { group in
-                        ForEach(group, id: \.self) { action in
-                            Button(model.title(of: action, for: ids), systemImage: action.icon) {
-                                model.run(action, on: ids)
-                            }
-                        }
-                        Divider()
-                    }
-                    .labelStyle(.titleAndIcon)
+                    ContextMenu(model: model, ids: ids)
                 }
             } primaryAction: { ids in
                 if let bundle = ids.first(where: \.accountId.isEmpty) { return model.toggleBundle(bundle.threadId) }
@@ -63,7 +55,7 @@ struct ThreadList: View {
                 if !model.tabs.isEmpty { TabStrip(model: model) }
                 if model.isSearching {
                     HStack {
-                        Text(model.searchingServer ? "Searching the whole mailbox" : "\(model.threads.count) conversations").foregroundStyle(.secondary)
+                        Text(model.searchingServer ? "Searching the whole mailbox" : model.threads.count == 1 ? "1 conversation" : "\(model.threads.count) conversations").foregroundStyle(.secondary)
                         Spacer()
                         Button("Options…") { model.searchOptionsOpen = true }.linkButton().help("Search Options (⌥⌘F)")
                     }.font(.callout).padding(.horizontal, 16).padding(.vertical, 6)
@@ -350,5 +342,23 @@ extension Color {
     init?(hex: String?) {
         guard let hex, hex.hasPrefix("#"), hex.count == 7, let value = Int(hex.dropFirst(), radix: 16) else { return nil }
         self.init(red: Double(value >> 16 & 255) / 255, green: Double(value >> 8 & 255) / 255, blue: Double(value & 255) / 255)
+    }
+}
+
+/// A view of its own, so that a name can change while the menu is open.
+private struct ContextMenu: View {
+    let model: WindowModel
+    let ids: Set<ThreadID>
+
+    var body: some View {
+        ForEach(MailAction.contextGroups, id: \.self) { group in
+            ForEach(group, id: \.self) { action in
+                let title = model.title(of: action, for: ids)
+                Button(title, systemImage: action.icon) { model.run(action, on: ids, shown: title) }
+            }
+            Divider()
+        }
+        .labelStyle(.titleAndIcon)
+        .task { model.learnSender(of: ids) }
     }
 }

@@ -155,7 +155,7 @@ private extension Filter {
                     .filter { try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \"\($0)\"")! > 0 }.sorted()
             }
         }
-        #expect(try await filled() == ["account", "body", "keptImage", "keptMessage", "message", "messageLabel", "messageText", "operation", "stream", "toIndex"])
+        #expect(try await filled() == ["account", "body", "keptImage", "keptMessage", "message", "messageLabel", "messageText", "operation", "spotlight", "stream", "toIndex"])
         try await db.eraseAll()
         #expect(try await filled().isEmpty)
     }

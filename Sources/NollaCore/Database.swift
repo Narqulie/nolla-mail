@@ -55,6 +55,26 @@ public struct ThreadSummary: Identifiable, Hashable, Sendable {
     public var hasDraft: Bool { messages.contains { $0.draft } }
 }
 
+/// A file and the message it came with.
+public struct MailFile: Identifiable, Hashable, Sendable {
+    public var file: Attachment, message: Message
+    public var id: String { "\(message.accountId)/\(message.id)/\(file.id)" }
+
+    public enum Kind: String, CaseIterable, Sendable { case pdf, image, document, other }
+    public var kind: Kind {
+        let type = file.mimeType.lowercased(), ending = (file.filename as NSString).pathExtension.lowercased()
+        if type == "application/pdf" || ending == "pdf" { return .pdf }
+        // The name decides over "application/octet-stream", which some programs say of everything.
+        if type.hasPrefix("image/") || ["jpg", "jpeg", "png", "heic", "gif", "webp", "tif", "tiff"].contains(ending) { return .image }
+        if ["doc", "docx", "odt", "rtf", "txt", "md", "pages", "xls", "xlsx", "ods", "csv", "numbers", "ppt", "pptx", "odp", "key"].contains(ending) { return .document }
+        return .other
+    }
+
+    public func matches(_ text: String) -> Bool {
+        text.isEmpty || [file.filename, message.sender, message.subject].contains { $0.localizedStandardContains(text) }
+    }
+}
+
 public struct Body: Sendable, Equatable {
     public var html: String?
     public var text: String?
@@ -191,6 +211,24 @@ public final class MailDatabase: Sendable {
         migrator.registerMigration("v6") { db in
             try db.execute(sql: "ALTER TABLE account ADD COLUMN signatureChoice TEXT")
         }
+        migrator.registerMigration("v7") { db in
+            // Mail that the system's search does not have as it is now, or should no longer have. A message can be in it more than
+            // once, so that a change during the work is not lost.
+            try db.execute(sql: """
+                CREATE TABLE spotlight (seq INTEGER PRIMARY KEY AUTOINCREMENT, accountId TEXT NOT NULL, id TEXT NOT NULL);
+                CREATE TRIGGER message_spotlight_update AFTER UPDATE ON message
+                    WHEN old.subject != new.subject OR old.preview != new.preview OR old.sender != new.sender OR old.recipients != new.recipients OR old.receivedAt != new.receivedAt
+                        OR old.trash != new.trash OR old.spam != new.spam OR old.draft != new.draft OR old.hidden != new.hidden
+                    BEGIN INSERT INTO spotlight (accountId, id) VALUES (new.accountId, new.id); END;
+                CREATE TRIGGER message_spotlight_delete AFTER DELETE ON message
+                    BEGIN INSERT INTO spotlight (accountId, id) VALUES (old.accountId, old.id); END;
+                INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC;
+                """)
+        }
+        migrator.registerMigration("v8") { db in
+            // New mail in conversations that look muted, until the server has said whether they are.
+            try db.execute(sql: "CREATE TABLE heldMail (messagePk INTEGER PRIMARY KEY REFERENCES message ON DELETE CASCADE)")
+        }
         return migrator
     }
 
@@ -271,6 +309,23 @@ public final class MailDatabase: Sendable {
         let attachments: String = row["attachments"]
         return Body(html: unpack(row["html"]), text: unpack(row["text"]),
                     attachments: try JSONDecoder().decode([Attachment].self, from: Data(attachments.utf8)))
+    }
+
+    /// The files of all mail on this device, newest first. Pictures inside the text of a message are not among them.
+    public func files(accounts: [String]) -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<[MailFile]>>> {
+        ValueObservation.tracking { db in
+            // shortcut: the newest 2,000 messages with files, and older ones are found by a search. Load in pages when that is too few.
+            let rows = try SQLRequest<Row>("""
+                SELECT m.*, b.attachments FROM message m JOIN body b ON b.messagePk = m.pk WHERE m.pk IN (
+                    SELECT pk FROM message WHERE accountId IN \(accounts) AND hasAttachments = 1 AND trash = 0 AND spam = 0 AND draft = 0 AND hidden = 0
+                    ORDER BY receivedAt DESC, pk LIMIT 2000)
+                ORDER BY m.receivedAt DESC, m.pk
+                """).fetchAll(db)
+            return try rows.flatMap { row in
+                let message = try Message(row: row), files = try JSONDecoder().decode([Attachment].self, from: Data((row["attachments"] as String).utf8))
+                return files.filter { !$0.inline || $0.contentId == nil || !$0.mimeType.lowercased().hasPrefix("image/") }.map { MailFile(file: $0, message: message) }
+            }
+        }.removeDuplicates()
     }
 
     /// People from past mail, most frequent first.
@@ -433,14 +488,53 @@ public final class MailDatabase: Sendable {
 
     public func eraseAll() async throws {
         try await pool.write { db in
-            for table in ["message", "stream", "operation", "keptMessage", "account"] { try db.execute(sql: "DELETE FROM \(table)") }
+            for table in ["message", "stream", "operation", "keptMessage", "account", "spotlight"] { try db.execute(sql: "DELETE FROM \(table)") }
         }
         try await pool.vacuum()
     }
 
+    // MARK: The system's search
+
+    public struct SpotlightBatch: Sendable { public var mail: [Message], gone: [String]; var last: Int64 }
+
+    public static func spotlightId(_ message: String, account: String) -> String { "\(account)/\(message)" }
+
+    /// Changes whenever there is more for the system's search to learn.
+    public func spotlightMark() -> ValueObservation<ValueReducers.RemoveDuplicates<ValueReducers.Fetch<Int64?>>> {
+        ValueObservation.tracking { try Int64.fetchOne($0, sql: "SELECT MAX(seq) FROM spotlight") }.removeDuplicates()
+    }
+
+    /// The next messages to add and the ids to take away. Nil when nothing is left.
+    public func spotlightBatch(limit: Int = 100) async throws -> SpotlightBatch? {
+        try await pool.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM spotlight ORDER BY seq LIMIT ?", arguments: [limit])
+            guard let last = rows.last?["seq"] as Int64? else { return nil }
+            let mail = try Message.fetchAll(db, sql: """
+                SELECT * FROM message WHERE trash = 0 AND spam = 0 AND draft = 0 AND hidden = 0
+                AND (accountId, id) IN (SELECT accountId, id FROM spotlight ORDER BY seq LIMIT ?)
+                """, arguments: [limit])
+            let shown = Set(mail.map { Self.spotlightId($0.id, account: $0.accountId) })
+            return SpotlightBatch(mail: mail, gone: Array(Set(rows.map { Self.spotlightId($0["id"], account: $0["accountId"]) }).subtracting(shown)), last: last)
+        }
+    }
+
+    public func spotlightDone(_ batch: SpotlightBatch) async throws {
+        try await pool.write { try $0.execute(sql: "DELETE FROM spotlight WHERE seq <= ?", arguments: [batch.last]) }
+    }
+
+    /// These, or everything, go to the system's search again.
+    public func spotlightAgain(_ ids: [String]? = nil) async throws {
+        try await pool.write { db in
+            guard let ids else { return try db.execute(sql: "INSERT INTO spotlight (accountId, id) SELECT accountId, id FROM message ORDER BY receivedAt DESC") }
+            for parts in ids.map({ $0.split(separator: "/", maxSplits: 1).map(String.init) }) where parts.count == 2 {
+                try db.execute(sql: "INSERT INTO spotlight (accountId, id) VALUES (?, ?)", arguments: [parts[0], parts[1]])
+            }
+        }
+    }
+
     // MARK: Applying what the server sent
 
-    /// Returns inbox messages this Mac had not seen before.
+    /// Returns inbox messages this Mac had not seen before, without those that are held because they look muted.
     @discardableResult
     func apply(_ changes: [ProviderChange], bodies: [BodyObservation], missing: [MessageKey] = [], account: String,
                in db: Database) throws -> [Message] {
@@ -471,9 +565,15 @@ public final class MailDatabase: Sendable {
                 """, arguments: [account, key.messageId])
         }
         try refresh(touched, account: account, in: db)
-        guard !new.isEmpty else { return [] }
-        return try SQLRequest<Message>("""
-            SELECT * FROM message WHERE accountId = \(account) AND id IN \(Array(new)) AND inbox = 1 AND read = 0 AND hidden = 0
+        let held = Set(try muted(among: new, account: account, in: db).values.joined())
+        try db.execute(literal: "INSERT OR IGNORE INTO heldMail SELECT pk FROM message WHERE accountId = \(account) AND id IN \(Array(held))")
+        return try unread(among: new.subtracting(held), account: account, in: db)
+    }
+
+    /// Unread inbox mail among these, as it is shown.
+    func unread(among ids: Set<String>, account: String, in db: Database) throws -> [Message] {
+        try SQLRequest<Message>("""
+            SELECT * FROM message WHERE accountId = \(account) AND id IN \(Array(ids)) AND inbox = 1 AND read = 0 AND hidden = 0
             ORDER BY receivedAt
             """).fetchAll(db)
     }

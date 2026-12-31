@@ -356,10 +356,10 @@ private final class Events: @unchecked Sendable {
             path.hasSuffix("changes") ? (200, Self.noChanges) : (429, Self.throttled)
         }
         let listings = made.filter { $0.what == "enumeration" }.map(\.at)
-        // After 1, 2, 4, 8 and then 15 minutes, never longer.
-        #expect(listings.count == 7)
+        // After 1, 2, 4, 8 and then 15 minutes, never longer. The look at the inbox takes the first two turns.
+        #expect(listings.count == 5)
         #expect(zip(listings.dropFirst(), listings).map(-).max()! <= Engine.longestRest + 60)
-        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [60.0, 120, 240, 480, 900, 900]) { #expect(gap >= least) }
+        for (gap, least) in zip(zip(listings.dropFirst(), listings).map(-), [240.0, 480, 900, 900]) { #expect(gap >= least) }
         #expect(!made.contains { request in listings.contains { request.at > $0 && request.at < $0 + 60 } })
     }
 
@@ -427,6 +427,42 @@ private final class Events: @unchecked Sendable {
                 : (429, Self.throttled.replacing("throttled", with: code))
         }
         #expect(made.count { $0.what == "threads" } == 2 && made.count { $0.what == "changes" } > 5, "\(made)")
+    }
+
+    /// What the server says of a conversation that still looks muted here: that it is, that it was unmuted elsewhere, or nothing.
+    enum Verdict: CaseIterable { case muted, unmuted, busy, broken, silent }
+
+    /// The device can have been away, have started again, or read the inbox before the folder where the label was taken off.
+    @Test(arguments: Verdict.allCases, [true, false]) func aReplyIsArchivedOnlyWhenTheServerSaysMuted(verdict: Verdict, afterRestart: Bool) async throws {
+        @Sendable func patch(_ id: String, _ thread: String, _ fields: String) -> String { #"{"kind":"message_patch","key":{"accountId":"a","messageId":"\#(id)"},"reference":{"conversationId":"\#(thread)"},"fields":{\#(fields)}}"# }
+        @Sendable func old(_ label: String) -> String { patch("old", "t", #""receivedAtMs":1,"roles":[],"labelIds":[\#(label)]"#) }
+        let host = host, reply = patch("reply", "t", #""receivedAtMs":\#(MailDatabase.nowMs + 60_000),"read":false,"roles":["inbox"]"#)
+        try await db.setLabels([MailLabel(id: "L", name: MailDatabase.mutedLabel, type: "user")], account: "a")
+        try await db.pool.write { [db] in
+            for json in [old(#""L""#)] + (afterRestart ? [reply] : []) {
+                let told = try db.apply([JSONDecoder().decode(ProviderChange.self, from: Data(json.utf8))], bodies: [], account: "a", in: $0)
+                #expect(told.isEmpty)
+            }
+        }
+        let made = try await requests(minutes: 8, listing: false) { _, path in
+            if path.hasSuffix("conversation-membership") {
+                switch verdict {
+                case .busy: return (429, Self.throttled)
+                case .broken: return (500, "")
+                case .silent: return (URLError.Code.timedOut.rawValue, "")
+                case .muted, .unmuted: return (200, #"{"status":"page","page":{"changes":[\#(old(verdict == .muted ? #""L""# : "")),\#(reply)],"nextPage":null}}"#)
+                }
+            }
+            guard path.hasSuffix("changes") else { return (503, "") }
+            let isFirst = StubServer.requests(host).count { $0.hasSuffix("changes") } == 1
+            return (200, Self.noChanges.replacing(#""changes":[]"#, with: #""changes":[\#(isFirst ? reply : "")]"#))
+        }
+        let changes = try await db.pool.read { try NollaCore.Operation.fetchAll($0, sql: "SELECT * FROM operation ORDER BY seq") }
+        #expect(changes.map(\.change) == (verdict == .muted ? [.archive, .label(id: "L", present: true)] : []) && changes.allSatisfy { $0.targets == ["reply"] })
+        #expect(events.new == (verdict == .muted ? [] : ["reply"]))
+        #expect(try await db.message(anyOf: ["reply"], account: "a")?.inbox == (verdict != .muted))
+        // Asked once, or twice when the server was busy, and new mail is asked for all the same.
+        #expect((1...2).contains(made.count { $0.what == "conversation-membership" }) && made.count { $0.what == "changes" } > 2, "\(made)")
     }
 
     /// Mail of the night is told of once, when all of it is here, and mail that was found by a search is not told of at all.
@@ -561,6 +597,28 @@ private final class Events: @unchecked Sendable {
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT syncedAt FROM message") } == 1)
     }
 
+    /// A year of mail takes hours. "Getting mail" ends when the newest mail and the inbox are here.
+    @Test(arguments: [(inbox: 0, days: 1, false), (Engine.newestLimit, 1, true), (Engine.newestLimit, 40, false), (-1, 1, true)])
+    func aLongListingIsToldOfOnlyUntilTheInboxIsHere(inbox: Int, days: Int64, isSyncing: Bool) async throws {
+        try await db.pool.write { try $0.execute(sql: "UPDATE stream SET scanned = 0, checkpoint = NULL") }
+        let threads = (0..<max(0, inbox)).map { #"{"messages":[{"id":"i\#($0)","labelIds":["INBOX"]}]}"# }.joined(separator: ",")
+        let events = events
+        nonisolated(unsafe) var atStart = false
+        let made = try await requests(minutes: 3, listing: false) { _, path in
+            if path.hasSuffix("changes") { return (200, Self.noChanges) }
+            if path.hasSuffix("threads") { return inbox < 0 ? (500, "") : (200, #"{"threads":[\#(threads)]}"#) }
+            if path.hasSuffix("hydration") { return (200, #"{"changes":[],"bodies":[],"unresolved":[]}"#) }
+            if path.hasSuffix("bootstrap") {
+                atStart = events.isSyncing
+                return (200, #"{"bootstrapId":"b","enumerationToken":"p","catchUpFrom":{"streamId":"s","generation":"nolla","checkpoint":"c"}}"#)
+            }
+            let old = MailDatabase.nowMs - days * 86_400_000
+            return (200, #"{"changes":[{"kind":"message_patch","key":{"accountId":"a","messageId":"m"},"reference":{"conversationId":"m"},"fields":{"receivedAtMs":\#(old),"read":true,"roles":[]}}],"requiredHydration":[],"nextPage":"p\#(UUID().uuidString)"}"#)
+        }
+        #expect(atStart && events.isSyncing == isSyncing)
+        #expect(made.count { $0.what == "threads" } == 1 && made.count { $0.what == "enumeration" } > 2, "\(made)")
+    }
+
     @Test func aLongListingStaysWithinItsShare() async throws {
         nonisolated(unsafe) var pages = 0
         let made = try await requests(minutes: 10) { _, path in
@@ -569,7 +627,8 @@ private final class Events: @unchecked Sendable {
             return (200, #"{"changes":[],"requiredHydration":[],"nextPage":"p\#(pages)"}"#)
         }
         let listings = made.filter { $0.what == "enumeration" }.map(\.at)
-        #expect(listings.count == 20)
+        // Two a minute, and the look at the inbox takes the place of one.
+        #expect(listings.count == 19)
         for at in listings {
             #expect(listings.count { $0 >= at && $0 < at + 60 } * Engine.pageSize * Engine.unitsPerMessage <= Engine.unitsPerMinute)
         }

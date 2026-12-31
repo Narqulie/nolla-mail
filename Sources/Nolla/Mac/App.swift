@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNUserNotificationCenter.current().setNotificationCategories([
                 UNNotificationCategory(identifier: AppModel.codeCategory, actions: [UNNotificationAction(identifier: "copy", title: "Copy Code")],
                                        intentIdentifiers: []),
+                AppModel.mailActions,
             ])
         }
         Preview.removeOldFiles()
@@ -74,7 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        let info = response.notification.request.content.userInfo
+        let info = response.notification.request.content.userInfo, sender = info["sender"] as? String
+        if await AppModel.shared.answer(response.actionIdentifier, sender: sender) { return }
         // A click on a code copies it, which is what it is wanted for.
         if let code = info["code"] as? String, !code.isEmpty { return await MainActor.run { Platform.copy(code) } }
         guard let account = info["account"] as? String, let thread = info["thread"] as? String else { return }
@@ -107,6 +109,11 @@ struct MailCommands: Commands {
                 .keyboardShortcut("f").disabled(window == nil)
             Button("Search Options…", systemImage: "slider.horizontal.3") { window?.searchOptionsOpen = true }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(window == nil)
+            Button(window?.finder.isOpen == true ? "Find Next" : MailAction.find.title, systemImage: MailAction.find.icon) {
+                if let window, window.finder.isOpen, window.finder.total > 0 { window.finder.go(by: 1) } else { window?.run(.find) }
+            }.keyboardShortcut("g").disabled(window?.openThread == nil)
+            Button("Find Previous", systemImage: "chevron.up") { window?.finder.go(by: -1) }
+                .keyboardShortcut("g", modifiers: [.command, .shift]).disabled(window?.finder.isOpen != true)
         }
         SidebarCommands()
         CommandGroup(replacing: .printItem) {
@@ -150,7 +157,8 @@ struct MailCommands: Commands {
             ForEach(MailAction.menuGroups, id: \.self) { group in
                 Divider()
                 ForEach(group, id: \.self) { action in
-                    Button(window?.title(of: action) ?? action.title, systemImage: action.icon) { window?.run(action) }
+                    let title = window?.title(of: action) ?? action.title
+                    Button(title, systemImage: action.icon) { window?.run(action, shown: title) }
                         .keyboardShortcut(action.shortcut)
                         .disabled(window?.selection.isEmpty != false)
                 }

@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
+import WidgetKit
 
 /// What the Mac and the iPhone do differently. Mac/Platform.swift has the same members.
 enum Platform {
@@ -20,10 +21,50 @@ enum Platform {
     static func open(_ url: URL) { UIApplication.shared.open(url) }
     /// Says that there is nothing to do.
     static func refuse() { AppModel.shared.show(Toast(text: "This works on mail from one sender.", isError: true)) }
-    static func setBadge(_ count: Int) { UNUserNotificationCenter.current().setBadgeCount(count) }
+    static func setBadge(_ count: Int) {
+        UNUserNotificationCenter.current().setBadgeCount(count)
+        widget.unread = count
+        updateWidget()
+    }
+
+    /// `written` is read from the file at the first write, when `widget` has changed already.
+    private static var widget = WidgetMail.load(), written = WidgetMail.load(), writing: Task<Void, Never>?
+    static func showUnread(_ threads: [ThreadSummary]) {
+        widget.items = threads.map { .init(id: $0.id.threadId, account: $0.id.accountId, sender: Address($0.newest.sender).display, subject: $0.subject, date: $0.date) }
+        updateWidget()
+    }
+    /// The number and the list come one after the other, and the system counts how often a widget is drawn.
+    static func updateWidget() {
+        writing?.cancel()
+        writing = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { writeWidget() }
+        }
+    }
+    private static func writeWidget() {
+        widget.scheme = UserDefaults.standard.string(forKey: "themeScheme").flatMap(Scheme.init) ?? .standard
+        guard widget != written, (try? widget.save()) != nil else { return }
+        written = widget
+        WidgetCenter.shared.reloadAllTimelines()
+    }
     static func bringForward() {}
     /// Whether a sheet or a question is in front of the app.
     static var showsSheet: Bool { window?.rootViewController?.presentedViewController != nil }
+
+    /// Whether the server shows notifications of its own, for mail to reply to and for login codes.
+    static let serverTells = true
+    /// Work that goes on when the app is no longer in front. iOS gives it up to half a minute before the app sleeps.
+    static func finish(_ work: () async -> Void) async {
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = UIApplication.shared.beginBackgroundTask { end() }
+        await work()
+        end()
+    }
 
     static func connected(_ service: MailService, folder: URL) {
         // The server has the mail, so it need not go into a backup of the iPhone.
@@ -31,9 +72,16 @@ enum Platform {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         Push.connected(service)
+        widget.isSignedIn = true
     }
 
-    static func leaving(_ service: MailService) async { await Push.leaving(service) }
+    static func leaving(_ service: MailService) async {
+        // At once: the app can end right after signing out, and the home screen would go on showing mail.
+        writing?.cancel()
+        widget = WidgetMail()
+        writeWidget()
+        await Push.leaving(service)
+    }
 
     private static var window: UIWindow? {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first

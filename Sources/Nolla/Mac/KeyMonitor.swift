@@ -22,7 +22,12 @@ enum KeyMonitor {
 
     private static func handle(_ event: NSEvent) -> Bool {
         guard let window = event.window, window.attachedSheet == nil, let entry = windows[ObjectIdentifier(window)],
-              let model = entry.model, !(window.firstResponder is NSText),
+              let model = entry.model, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
+        if model.finder.held != nil {
+            if event.keyCode == 53 { model.finder.close() } else { model.finder.held?.append(event) }
+            return true
+        }
+        guard !(window.firstResponder is NSText),
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               !model.paletteOpen, let typed = event.characters else { return false }
         // An open popover comes first: Escape closes it, and other keys must not act on mail behind it.
@@ -43,7 +48,7 @@ enum KeyMonitor {
         case "\t": model.moveTab(by: 1)
         case "\u{19}": model.moveTab(by: -1)
         case "\u{1B}":
-            if model.isSearching { model.searchText = "" } else if !model.selection.isEmpty { model.selection = [] } else { return false }
+            if model.finder.isOpen { model.finder.close() } else if model.isSearching { model.searchText = "" } else if !model.selection.isEmpty { model.selection = [] } else { return false }
         default:
             guard let action = MailAction.allCases.first(where: { $0.keys.contains(key) }) else { return false }
             model.run(action)

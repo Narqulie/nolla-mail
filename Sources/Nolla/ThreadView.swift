@@ -8,11 +8,35 @@ struct ThreadView: View {
     let model: WindowModel
     @Environment(AppModel.self) private var app
     @State private var expanded: Set<String> = []
+    /// The one that finding opened. It closes again when finding goes on to another.
+    @State private var openedToFind: String?
     @State private var rules: [String: [RuleRun]] = [:]
     @Environment(\.theme) private var theme
 
+    private struct FindStep: Equatable { var message: String?, count: Int }
+    private struct Reading: Equatable { var isOpen: Bool, messages: [String], translation: [String: String]? }
+
+    /// Lets the finder know what each message says, from the top.
+    private func read(_ translation: [String: String]?) async {
+        guard let service = app.service else { return }
+        let reader = PageReader()
+        for message in thread.messages where model.finder.texts[message.id] == nil {
+            var body = try? await service.database.storedBody(message)
+            if body == nil {
+                try? await service.loadBody(message)
+                body = try? await service.database.storedBody(message)
+            }
+            guard !Task.isCancelled else { return }
+            let translated = translation?[message.id]
+            // The first message shows what it quotes, or a forwarded mail would seem empty.
+            let says = body == nil ? nil : await reader.text(of: HTML.document(html: translated == nil ? body?.html : nil, text: translated ?? body?.text, remoteContent: false, showQuote: message.id == thread.messages.first?.id))
+            guard !Task.isCancelled else { return }
+            model.finder.read(says, in: message.id)
+        }
+    }
+
     var body: some View {
-        let translation = model.translations[thread.id]
+        let translation = model.translations[thread.id], finder = model.finder
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -34,7 +58,8 @@ struct ThreadView: View {
                     ForEach(thread.messages) { message in
                         MessageView(message: message, expanded: expanded.contains(message.id), isFirst: message.id == thread.messages.first?.id,
                                     model: model, rules: rules[message.id] ?? [], translation: translation?.texts[message.id],
-                                    toggle: { expanded.formSymmetricDifference([message.id]) }, discard: { model.discarding = [message] })
+                                    toggle: { expanded.formSymmetricDifference([message.id]) }, discard: { model.discarding = [message] },
+                                    show: { proxy.scrollTo(MessageView.page(of: message.id), anchor: UnitPoint(x: 0.5, y: $0)) })
                         .id(message.id)
                     }
                 }
@@ -51,7 +76,26 @@ struct ThreadView: View {
                         .background(.regularMaterial, in: .capsule).padding(10).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .onDisappear { model.hoveredLink = "" }
+            .onDisappear {
+                model.hoveredLink = ""
+                finder.close()
+            }
+            // With the steps, since the user can have closed the message that the next hit is in.
+            .onChange(of: FindStep(message: finder.current?.message, count: finder.steps)) { _, step in
+                guard finder.isOpen else { return openedToFind = nil }
+                if let old = openedToFind, old != step.message {
+                    expanded.remove(old)
+                    openedToFind = nil
+                }
+                if let message = step.message, expanded.insert(message).inserted { openedToFind = message }
+            }
+            .onChange(of: translation?.texts) { finder.forget() }
+            .onChange(of: thread.messages.map(\.id), initial: true) { finder.messages = thread.messages.map(\.id) }
+            #if os(macOS)
+            .safeAreaBar(edge: .top) { if finder.isOpen { FindBar(finder: finder).frame(maxWidth: 520) } }
+            #else
+            .safeAreaBar(edge: .bottom) { if finder.isOpen { FindBar(finder: finder) } }
+            #endif
             .onAppear {
                 // The unread messages open, or the last one when all are read.
                 let unread = thread.messages.filter { !$0.read }
@@ -69,6 +113,7 @@ struct ThreadView: View {
                 try await app.service?.completeThread(thread.id, unasked: true)
             } catch {}
         }
+        .task(id: Reading(isOpen: finder.isOpen, messages: thread.messages.map(\.id), translation: translation?.texts)) { if finder.isOpen { await read(translation?.texts) } }
         .task(id: thread.messages.map(\.id)) { rules = (try? await app.service?.ruleRuns(for: thread.messages.filter { !$0.sent && !$0.draft })) ?? rules }
     }
 }
@@ -82,6 +127,9 @@ struct MessageView: View {
     let translation: String?
     let toggle: () -> Void
     let discard: () -> Void
+    /// Brings a place in the page into view, from 0 at its top to 1.
+    let show: (Double) -> Void
+    static func page(of id: String) -> String { "page-\(id)" }
 
     @Environment(AppModel.self) private var app
     @State private var content: NollaCore.Body?
@@ -175,6 +223,14 @@ struct MessageView: View {
             ForEach([MailAction.reply, .replyAll, .forward], id: \.self) { action in
                 Button(action.title, systemImage: action.icon) { model.answer(message, action) }
             }
+            if !message.sent {
+                Picker("Notifications From \(sender.display)", systemImage: "bell", selection: Binding {
+                    app.notifyChoices.senders[NotifyChoices.key(for: message.sender)]
+                } set: { app.notifyChoices.senders[NotifyChoices.key(for: message.sender)] = $0 }) {
+                    Text("By Rule").tag(NotifyLevel?.none)
+                    ForEach(NotifyLevel.allCases.reversed(), id: \.self) { Text($0.title).tag(Optional($0)) }
+                }.pickerStyle(.menu)
+            }
         }
         .labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.borderless).fixedSize().contentShape(.rect.inset(by: -12)).help("Answer this message")
     }
@@ -222,8 +278,12 @@ struct MessageView: View {
                 }
                 .font(.callout).controlSize(.small)
             }
-            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, hover: { model.hoveredLink = $0 }, open: follow)
-            .frame(height: height)
+            let finder = model.finder, hit = finder.current?.message == message.id ? finder.current?.index : nil
+            MailWebView(html: page.html, height: $height, inline: { await inline($0, in: content) }, search: .init(text: finder.text, current: hit), found: { count, place, search in
+                finder.found(count, in: message.id, for: search.text)
+                if let place { show(place) }
+            }, hover: { model.hoveredLink = $0 }, open: follow)
+            .frame(height: height).id(Self.page(of: message.id))
             .clipShape(.rect(cornerRadius: 10))
             .modifier(LinkQuestion(doubt: $doubt))
             if translation == nil, !isFirst, page.hasQuote {
@@ -299,53 +359,78 @@ struct LinkQuestion: ViewModifier {
     }
 }
 
+/// Fetches files to look at or to save.
+@Observable
+final class FileOpener {
+    var shown: URL?
+    /// The file asked for last. A slower one before it does not take its place.
+    private var wanted: String?
+    /// Files on their way, by message and file.
+    private(set) var busy: Set<String> = []
+
+    func isBusy(_ file: Attachment, _ message: Message) -> Bool { busy.contains(message.id + file.id) }
+
+    private func load(_ file: Attachment, of message: Message) async throws -> Data {
+        guard let service = AppModel.shared.service else { throw MailError.signedOut }
+        busy.insert(message.id + file.id)
+        defer { busy.remove(message.id + file.id) }
+        return try await service.attachment(file, of: message)
+    }
+
+    /// What cannot be shown is offered to save.
+    func open(_ file: Attachment, of message: Message) async {
+        let name = Preview.safeName(file.filename)
+        guard Preview.canShow(name) else { return await save([file], of: message) }
+        wanted = message.id + file.id
+        do {
+            let data = try await load(file, of: message)
+            if wanted == message.id + file.id { shown = try Preview.file(data, name: name) }
+        } catch { AppModel.shared.show(error) }
+    }
+
+    func save(_ files: [Attachment], of message: Message) async {
+        do { try await Platform.save(files.map { Preview.safeName($0.filename) }) { try await load(files[$0], of: message) } } catch { AppModel.shared.show(error) }
+    }
+}
+
 struct AttachmentList: View {
     let files: [Attachment]
     let message: Message
-    @Environment(AppModel.self) private var app
-    @State private var shown: URL?
-    @State private var busy: Set<String> = []
+    @State private var opener = FileOpener()
 
     var body: some View {
         FlowLayout(spacing: 8) {
             ForEach(files) { file in chip(file) }
-            if files.count > 1 { Button("Save All…") { Task { await save(files) } }.disabled(!busy.isEmpty) }
+            if files.count > 1 { Button("Save All…") { Task { await opener.save(files, of: message) } }.disabled(!opener.busy.isEmpty) }
         }
-        .quickLookPreview($shown)
+        .quickLookPreview($opener.shown)
     }
 
     private func chip(_ file: Attachment) -> some View {
         let name = Preview.safeName(file.filename), canShow = Preview.canShow(name)
-        return Button { Task { canShow ? await preview(file) : await save([file]) } } label: {
+        return Button { Task { await opener.open(file, of: message) } } label: {
             HStack(spacing: 7) {
-                if busy.contains(file.id) { ProgressView().controlSize(.mini) } else {
+                if opener.isBusy(file, message) { ProgressView().controlSize(.mini) } else {
                     Platform.icon(forFile: name).resizable().scaledToFit().frame(width: 18, height: 18)
                 }
                 Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                 Text(Int64(file.size), format: .byteCount(style: .file)).foregroundStyle(.secondary).font(.caption)
             }.padding(.vertical, 2)
         }
-        .buttonStyle(.bordered).disabled(busy.contains(file.id))
+        .buttonStyle(.bordered).disabled(opener.isBusy(file, message))
         .help(canShow ? "Preview \(name). Control-click to save." : "Save \(name)")
-        .contextMenu {
-            if canShow { Button("Preview", systemImage: "eye") { Task { await preview(file) } } }
-            Button("Save As…", systemImage: "square.and.arrow.down") { Task { await save([file]) } }
-        }
+        .contextMenu { FileMenu(file: file, message: message, opener: opener) }
     }
+}
 
-    private func load(_ file: Attachment) async throws -> Data {
-        guard let service = app.service else { throw MailError.signedOut }
-        busy.insert(file.id)
-        defer { busy.remove(file.id) }
-        return try await service.attachment(file, of: message)
-    }
+struct FileMenu: View {
+    let file: Attachment
+    let message: Message
+    let opener: FileOpener
 
-    private func preview(_ file: Attachment) async {
-        do { shown = try Preview.file(try await load(file), name: Preview.safeName(file.filename)) } catch { app.show(error) }
-    }
-
-    private func save(_ files: [Attachment]) async {
-        do { try await Platform.save(files.map { Preview.safeName($0.filename) }) { try await load(files[$0]) } } catch { app.show(error) }
+    var body: some View {
+        if Preview.canShow(Preview.safeName(file.filename)) { Button("Preview", systemImage: "eye") { Task { await opener.open(file, of: message) } } }
+        Button("Save As…", systemImage: "square.and.arrow.down") { Task { await opener.save([file], of: message) } }
     }
 }
 
