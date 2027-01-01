@@ -271,6 +271,14 @@ import Testing
         #expect(Preview.safeName("../kesä 1:2.pdf") == "-kesä 1-2.pdf")
     }
 
+    /// Quick Look opens the address in a web location and loads the pictures of a page.
+    @Test func aFileThatCanFetchIsOnlySaved() {
+        for name in ["Invoice.webloc", "a.inetloc", "a.url", "a.xhtml", "a.xht", "a.mht", "a.mhtml", "a.html", "a.svg", "a.webarchive", "a.eml", "a.app", "a.dmg", "a"] {
+            #expect(!Preview.canShow(name), "\(name)")
+        }
+        for name in ["a.pdf", "a.png", "a.txt", "a.docx", "a.md", "a.rtf", "a.csv", "a.mp3", "a.mov"] { #expect(Preview.canShow(name), "\(name)") }
+    }
+
     @Test func aClosedWindowIsForgotten() async throws {
         try await add("1", thread: "t1")
         weak var closed: WindowModel?

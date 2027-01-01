@@ -9,10 +9,13 @@ import UniformTypeIdentifiers
 enum Preview {
     private static var folder: URL { FileManager.default.temporaryDirectory.appending(path: "NollaPreview") }
 
-    /// Pages and drawings can fetch from the network when shown, so they are only saved.
+    /// Pages, drawings and files that hold a link can fetch from the network when shown, so they are only saved.
+    private static let onlySaved = [UTType.html, .svg, .webArchive, .emailMessage, .internetLocation, .internetShortcut, .executable, .application, .diskImage]
+        + ["public.xhtml", "org.ietf.mhtml"].compactMap { UTType($0) }
+
     static func canShow(_ name: String) -> Bool {
         guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return false }
-        return ![UTType.html, .svg, .webArchive, .emailMessage, .executable, .application, .diskImage].contains { type.conforms(to: $0) }
+        return !onlySaved.contains { type.conforms(to: $0) }
     }
 
     static func file(_ data: Data, name: String) throws -> URL {
