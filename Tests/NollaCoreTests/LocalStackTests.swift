@@ -254,9 +254,9 @@ struct LocalStackTests {
         let found = await service.search([account: SearchQuery("from:developer@example.com")], accounts: [account_])
         #expect(found.complete && found.found[account]?.isEmpty == false)
 
-        // A tab and a label come and go.
-        try await service.createLabel("Nolla \(tag)", account: account)
-        let label = try #require(try await service.labelId("nolla \(tag)", account: account))
+        // A tab comes and goes. Nothing takes a label away again, so every run uses the same one.
+        try await service.createLabel("Nolla test", account: account)
+        let label = try #require(try await service.labelId("nolla test", account: account))
         func splits() async throws -> [Split] { try await db.pool.read { try MailDatabase.decode(String.fetchOne($0, sql: "SELECT splits FROM account")!) } }
         try await service.saveSplit(id: nil, name: "T \(tag)", matchAll: false, filters: [.init(kind: "LABEL", value: label), .init(kind: "UNREAD", value: nil)], account: account)
         let made = try #require(try await splits().first { $0.name == "T \(tag)" })
