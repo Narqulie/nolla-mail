@@ -52,7 +52,9 @@ struct Sidebar: View {
 
     /// The sidebar shows no icon but an image. As a template it takes the colour of the others.
     private static let sendLater: Image = {
-        let renderer = ImageRenderer(content: Symbol(name: Symbol.sendLater).font(.system(size: 15)).padding(.trailing, 3).padding(.bottom, 2))
+        // A view with a name: of "some View" the compiler cannot tell whether it may leave the main actor.
+        struct Icon: View { var body: some View { Symbol(name: Symbol.sendLater).font(.system(size: 15)).padding(.trailing, 3).padding(.bottom, 2) } }
+        let renderer = ImageRenderer(content: Icon())
         renderer.scale = 2
         let image = renderer.nsImage ?? NSImage()
         image.isTemplate = true
