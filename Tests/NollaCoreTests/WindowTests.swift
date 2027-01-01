@@ -284,6 +284,9 @@ import Testing
         let links = MarkdownView.links(in: text)
         #expect(links.map(\.text) == ["Click here", "mybank.fi", "mybank.fi"])
         #expect(links.map { LinkDoubt($0.url, text: $0.text)?.named } == [nil, "mybank.fi", nil])
+        // Nothing else shows the address of a link in an answer, so the text names its site when the link does not.
+        #expect(String(text.characters) == "See Click here (fine.example), mybank.fi (evil.example) and mybank.fi")
+        #expect(String(MarkdownView.inline("[Write](mailto:a@b.example) or see <https://www.fine.example/a>").characters) == "Write or see https://www.fine.example/a")
     }
 
     @Test func aFileNameShowsItsRealEnding() {

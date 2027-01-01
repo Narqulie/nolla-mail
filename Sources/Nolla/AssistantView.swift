@@ -252,8 +252,18 @@ struct MarkdownView: View {
         }
     }
 
+    /// Nothing else here shows the address of a link, so one whose text does not name its site gets the site after it.
     static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        guard let read = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return AttributedString(text) }
+        var shown = AttributedString()
+        for run in read.runs {
+            shown.append(read[run.range])
+            guard let site = run.link?.host(percentEncoded: false), !String(read[run.range].characters).localizedCaseInsensitiveContains(site) else { continue }
+            var place = AttributedString(" (\(site))")
+            place.foregroundColor = .secondary
+            shown.append(place)
+        }
+        return shown
     }
 
     /// The links of a text, each with what it says.
