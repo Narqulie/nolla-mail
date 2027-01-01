@@ -72,6 +72,8 @@ struct MailWebView {
         #if os(macOS)
         let view = PassThroughWebView(frame: .zero, configuration: config)
         view.setValue(false, forKey: "drawsBackground")
+        // A force click on a link would load its page to show it.
+        view.allowsLinkPreview = false
         #else
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
@@ -245,6 +247,14 @@ struct MailWebView {
     private final class PassThroughWebView: WKWebView {
         override func scrollWheel(with event: NSEvent) {
             if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+        }
+
+        /// A download would ask the link's server for a file that Nolla does not keep, and there is no new window to open.
+        override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+            menu.items.removeAll { item in
+                let name = item.identifier?.rawValue ?? ""
+                return name.hasPrefix("WKMenuItemIdentifierDownload") || name.hasSuffix("InNewWindow")
+            }
         }
     }
     #endif
