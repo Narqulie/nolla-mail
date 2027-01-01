@@ -51,6 +51,16 @@ import WebKit
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.userContentController.addUserScript(WKUserScript(source: MailWebView.clickScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 400), configuration: config)
+        // As in the app, a click goes nowhere. Without this the page would leave for the link's site in the middle of the test.
+        final class Stay: NSObject, WKNavigationDelegate {
+            var loaded = false
+            func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+                defer { loaded = true }
+                return loaded ? .cancel : .allow
+            }
+        }
+        let stay = Stay()
+        view.navigationDelegate = stay
         // A field named "closest" stands in the form's way to its own function of that name.
         view.loadHTMLString(HTML.document(html: """
             <a id="fine" href="https://example.org">Click here</a><a href="https://evil.example"><span id="plain">https://mybank.fi</span></a>
@@ -72,6 +82,7 @@ import WebKit
         #expect(try await text(after: "click", on: "form")?.contains("mybank.fi") == true)
         #expect(try await text(after: "contextmenu", on: "plain") == "https://mybank.fi")
         #expect(try await text(after: "click", on: "none") == nil)
+        withExtendedLifetime(stay) {}
     }
 
     /// Without a connection, "Not found" would be untrue.
