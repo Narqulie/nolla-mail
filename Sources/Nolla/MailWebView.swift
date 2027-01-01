@@ -36,15 +36,23 @@ struct MailWebView {
         """
     #endif
 
-    /// Reports the height of the page and the link under the pointer, and remembers the text of the last link that was clicked.
+    /// Remembers the text of the link that was clicked last, or whose menu was opened.
+    /// A form hands out its field named "closest" in place of its own function, so the function is taken from the prototype.
+    static let clickScript = """
+        let clicked = null;
+        const link = event => event.target instanceof Element ? Element.prototype.closest.call(event.target, 'a[href], area[href]') : null;
+        for (const type of ['click', 'auxclick', 'contextmenu']) addEventListener(type, event => { clicked = link(event)?.innerText ?? null; }, true);
+        """
+    /// The text is handed over once, so that it never answers for a link that is followed later.
+    static let takeClicked = "const text = clicked; clicked = null; return text"
+
+    /// Reports the height of the page and the link under the pointer.
     /// It runs in its own script world, out of reach of the mail.
     /// Mail can hide what "document" offers behind pictures of the same name.
     static let rootScript = "const root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(document);\n"
     private static let measure = WKUserScript(source: rootScript + """
         const body = root.querySelector('body');
-        let clicked = null;
-        const link = event => event.target.closest?.('a[href], area[href]');
-        for (const type of ['click', 'auxclick']) addEventListener(type, event => { clicked = link(event)?.innerText ?? null; }, true);
+        \(clickScript)
         \(point)
         let width = 0;
         new ResizeObserver(() => {
@@ -199,7 +207,7 @@ struct MailWebView {
         private func open(_ url: URL?, in view: WKWebView) {
             guard let url, Self.mayOpen(url) else { return }
             Task {
-                parent.open(url, try? await view.callAsyncJavaScript("return clicked", contentWorld: .defaultClient) as? String)
+                parent.open(url, try? await view.callAsyncJavaScript(MailWebView.takeClicked, contentWorld: .defaultClient) as? String)
             }
         }
         /// A link of another kind could start something in another app.

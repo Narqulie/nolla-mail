@@ -45,6 +45,35 @@ import WebKit
         }
     }
 
+    /// A link is judged by its own text, or by none: never by the text of a link that was clicked before.
+    @Test(.timeLimit(.minutes(1))) func aLinkAnswersOnlyForItself() async throws {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.userContentController.addUserScript(WKUserScript(source: MailWebView.clickScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 400), configuration: config)
+        // A field named "closest" stands in the form's way to its own function of that name.
+        view.loadHTMLString(HTML.document(html: """
+            <a id="fine" href="https://example.org">Click here</a><a href="https://evil.example"><span id="plain">https://mybank.fi</span></a>
+            <div><a href="https://evil.example"><form id="form"><input name="closest" type="hidden">https://mybank.fi</form></a></div><p id="none">No link</p>
+            """, text: nil, remoteContent: false, showQuote: false), baseURL: nil)
+        for _ in 0..<250 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        func text(after event: String?, on id: String) async throws -> String? {
+            if let event {
+                let send = "Document.prototype.querySelector.call(document, id).dispatchEvent(new MouseEvent(event, {bubbles: true, cancelable: true}))"
+                _ = try? await view.callAsyncJavaScript(send, arguments: ["id": "#" + id, "event": event], contentWorld: .defaultClient)
+            }
+            return try await view.callAsyncJavaScript(MailWebView.takeClicked, contentWorld: .defaultClient) as? String
+        }
+        #expect(try await text(after: "click", on: "fine") == "Click here")
+        // Nothing was clicked since, as when the link is followed from the menu of another.
+        #expect(try await text(after: nil, on: "") == nil)
+        #expect(try await text(after: "click", on: "plain") == "https://mybank.fi")
+        _ = try await view.callAsyncJavaScript("Document.prototype.querySelector.call(document, '#fine').click()", contentWorld: .defaultClient)
+        #expect(try await text(after: "click", on: "form")?.contains("mybank.fi") == true)
+        #expect(try await text(after: "contextmenu", on: "plain") == "https://mybank.fi")
+        #expect(try await text(after: "click", on: "none") == nil)
+    }
+
     /// Without a connection, "Not found" would be untrue.
     @Test func saysWhenAMessageCouldNotBeRead() {
         let finder = Finder()
