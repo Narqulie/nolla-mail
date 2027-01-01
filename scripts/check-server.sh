@@ -12,17 +12,7 @@ say() { echo "$1"; [ -z "${2:-}" ] || tail -n 12 "$2" | cut -c1-200; exit 0; }
 
 # One at a time. A lock whose owner is gone does not count.
 if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; then say "OK: another check is still running"; fi
-echo $$ > pid
-
-registry() { curl -sfL --max-time 30 -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/$image/$1"; }
-token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)
-manifest=$(registry manifests/latest | jq -r '.manifests[] | select(.platform.architecture == "arm64").digest')
-config=$(registry "manifests/$manifest" | jq -r .config.digest)
-sha=$(registry "blobs/$config" | jq -r '.config.Labels["org.opencontainers.image.revision"]')
-[[ $sha =~ ^[0-9a-f]{40}$ ]] || say "ALERT: could not read the version of the newest Inbox Zero image, so it is not checked"
-short=${sha:0:7}
-[ "${1:-}" != --again ] && [ "$(cat passed 2>/dev/null)" = "$sha" ] && say "OK: nothing new, Inbox Zero $short passed before"
-
+# Set before the lock is written, so that every way out removes it.
 server=
 stop() {
   if [ -n "$server" ]; then
@@ -33,6 +23,16 @@ stop() {
   rm -f pid
 }
 trap stop EXIT
+echo $$ > pid
+
+registry() { curl -sfL --max-time 30 -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/$image/$1"; }
+token=$(curl -sf --max-time 30 "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)
+manifest=$(registry manifests/latest | jq -r '.manifests[] | select(.platform.architecture == "arm64").digest')
+config=$(registry "manifests/$manifest" | jq -r .config.digest)
+sha=$(registry "blobs/$config" | jq -r '.config.Labels["org.opencontainers.image.revision"]')
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || say "ALERT: could not read the version of the newest Inbox Zero image, so it is not checked"
+short=${sha:0:7}
+[ "${1:-}" != --again ] && [ "$(cat passed 2>/dev/null)" = "$sha" ] && say "OK: nothing new, Inbox Zero $short passed before"
 
 {
   [ -d inbox-zero ] || git clone -q --depth 1 "https://github.com/$image" inbox-zero
