@@ -232,8 +232,9 @@ final class AppModel {
                 UNUserNotificationCenter.current().removeAllDeliveredNotifications()
                 UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
             }
-            // It names people who wrote to the user.
+            // These name people who wrote to the user.
             notifyChoices = NotifyChoices()
+            for key in [Self.trustedKey, InvitationCard.answersKey] { UserDefaults.standard.removeObject(forKey: key) }
             do { try await service.database.eraseAll() } catch { show(error) }
             // The session ends after that. If Nolla is killed before, the next start opens the mailbox, and the user can see
             // that it is still here. The server may be away, and signing out here does not depend on it.

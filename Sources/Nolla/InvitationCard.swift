@@ -10,7 +10,7 @@ struct InvitationCard: View {
     @State private var answer: String?
     @State private var busy = false
 
-    private static let key = "invitationAnswers"
+    static let answersKey = "invitationAnswers"
 
     var body: some View {
         // Not a Group: with nothing in it, that would never start the task that fills it.
@@ -38,7 +38,7 @@ struct InvitationCard: View {
             }
         }
         .task {
-            answer = (UserDefaults.standard.dictionary(forKey: Self.key) as? [String: String])?[message.id]
+            answer = (UserDefaults.standard.dictionary(forKey: Self.answersKey) as? [String: String])?[message.id]
             invitation = try? await app.service?.invitation(in: message)
             if answer == nil { answer = invitation?.response }
         }
@@ -61,9 +61,9 @@ struct InvitationCard: View {
             do {
                 try await service.answer(response, to: invitation, file: file, in: message, as: email)
                 answer = response.rawValue
-                var all = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+                var all = UserDefaults.standard.dictionary(forKey: Self.answersKey) as? [String: String] ?? [:]
                 all[message.id] = response.rawValue
-                UserDefaults.standard.set(all, forKey: Self.key)
+                UserDefaults.standard.set(all, forKey: Self.answersKey)
                 app.show(Toast(text: "Answer sent to \(invitation.organizer)"))
             } catch { app.show(error) }
         }

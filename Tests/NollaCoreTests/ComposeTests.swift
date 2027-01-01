@@ -1934,6 +1934,9 @@ private final class DraftServer: @unchecked Sendable {
         let app = try await known { _, _ in nil }
         let done = DispatchSemaphore(value: 0), busy = Task.detached { [db] in try await db.pool.write { _ in _ = done.wait(timeout: .now() + 5) } }
         try await Task.sleep(for: .milliseconds(50))
+        // Both name people who wrote to the user, so they go with the mail.
+        app.alwaysAllowImages(from: at("friend"))
+        UserDefaults.standard.set(["m": "accepted"], forKey: InvitationCard.answersKey)
         let leaving = Task { await app.signOut(erase: true) }
         for _ in 0..<100 where app.service != nil || !app.accounts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(app.service == nil && app.accounts.isEmpty)
@@ -1945,6 +1948,7 @@ private final class DraftServer: @unchecked Sendable {
         try await busy.value
         await leaving.value
         #expect(!app.erasing)
+        #expect(!app.allowsImages(from: at("friend")) && UserDefaults.standard.object(forKey: InvitationCard.answersKey) == nil)
         #expect(try await db.pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM account") } == 0)
         for _ in 0..<100 where !StubServer.requests(host).contains("POST sign-out") { try await Task.sleep(for: .milliseconds(20)) }
         #expect(StubServer.requests(host).contains("POST sign-out"))
