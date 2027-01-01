@@ -14,7 +14,8 @@ enum Preview {
         + ["public.xhtml", "org.ietf.mhtml"].compactMap { UTType($0) }
 
     static func canShow(_ name: String) -> Bool {
-        guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return false }
+        // An ending that the system does not know gets a type made up for it, which says nothing about the file.
+        guard let type = UTType(filenameExtension: (name as NSString).pathExtension), !type.isDynamic else { return false }
         return !onlySaved.contains { type.conforms(to: $0) }
     }
 

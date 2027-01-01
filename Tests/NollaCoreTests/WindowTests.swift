@@ -293,7 +293,7 @@ import Testing
 
     /// Quick Look opens the address in a web location and loads the pictures of a page.
     @Test func aFileThatCanFetchIsOnlySaved() {
-        for name in ["Invoice.webloc", "a.inetloc", "a.url", "a.xhtml", "a.xht", "a.mht", "a.mhtml", "a.html", "a.svg", "a.webarchive", "a.eml", "a.app", "a.dmg", "a"] {
+        for name in ["Invoice.webloc", "a.inetloc", "a.url", "a.xhtml", "a.xht", "a.mht", "a.mhtml", "a.html", "a.svg", "a.webarchive", "a.eml", "a.app", "a.dmg", "a", "a.unheard"] {
             #expect(!Preview.canShow(name), "\(name)")
         }
         for name in ["a.pdf", "a.png", "a.txt", "a.docx", "a.md", "a.rtf", "a.csv", "a.mp3", "a.mov"] { #expect(Preview.canShow(name), "\(name)") }
