@@ -278,6 +278,14 @@ import Testing
         #expect(AppModel.server(from: text)?.absoluteString == address)
     }
 
+    /// An answer can repeat a link from mail. The text of a link comes in one piece, with bold in it or without.
+    @Test func aLinkInAnAnswerIsAskedAboutAsInMail() {
+        let text = MarkdownView.inline("See [Click here](https://fine.example), [**mybank**.fi](https://evil.example/x) and [mybank.fi](https://mybank.fi/a)")
+        let links = MarkdownView.links(in: text)
+        #expect(links.map(\.text) == ["Click here", "mybank.fi", "mybank.fi"])
+        #expect(links.map { LinkDoubt($0.url, text: $0.text)?.named } == [nil, "mybank.fi", nil])
+    }
+
     @Test func aFileNameShowsItsRealEnding() {
         #expect(Preview.safeName("lasku\u{202E}fdp.app") == "laskufdp.app")
         #expect(Preview.safeName("../kesä 1:2.pdf") == "-kesä 1-2.pdf")

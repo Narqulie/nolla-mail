@@ -207,31 +207,44 @@ struct ReplyText: View {
 /// Markdown from the assistant. Pictures are never loaded, since their address could carry mail content out.
 struct MarkdownView: View {
     let text: String
+    @Environment(\.openURL) private var openURL
+    @State private var doubt: LinkDoubt?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(ChatText.blocks(text).enumerated()), id: \.offset) { _, block in view(block) }
         }
         .textSelection(.enabled)
+        .modifier(LinkQuestion(doubt: $doubt))
+    }
+
+    /// An answer can repeat a link from mail, so a link whose text names another site is asked about here too.
+    private func words(_ text: String) -> some View {
+        let shown = Self.inline(text)
+        return Text(shown).environment(\.openURL, OpenURLAction { url in
+            doubt = Self.links(in: shown).lazy.filter { $0.url == url }.compactMap { LinkDoubt(url, text: $0.text) }.first
+            if doubt == nil { openURL(url) }
+            return .handled
+        })
     }
 
     @ViewBuilder private func view(_ block: ChatText.Block) -> some View {
         switch block {
-        case .heading(let text): Text(inline(text)).font(Style.title(15)).padding(.top, 4).accessibilityAddTraits(.isHeader)
-        case .paragraph(let text): Text(inline(text))
+        case .heading(let text): words(text).font(Style.title(15)).padding(.top, 4).accessibilityAddTraits(.isHeader)
+        case .paragraph(let text): words(text)
         case .item(let marker, let depth, let text):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(marker).foregroundStyle(.secondary).monospacedDigit()
-                Text(inline(text))
+                words(text)
             }.padding(.leading, CGFloat(depth) * 14)
-        case .quote(let text): Text(inline(text)).foregroundStyle(.secondary).padding(.leading, 10).overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 3) }
+        case .quote(let text): words(text).foregroundStyle(.secondary).padding(.leading, 10).overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 3) }
         case .code(let text):
             ScrollView(.horizontal) { Text(text).font(.callout.monospaced()).padding(10) }.background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
         case .table(let rows):
             ScrollView(.horizontal) {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 5) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        GridRow { ForEach(Array(row.enumerated()), id: \.offset) { _, cell in Text(inline(cell)).fontWeight(index == 0 ? .semibold : .regular) } }
+                        GridRow { ForEach(Array(row.enumerated()), id: \.offset) { _, cell in words(cell).fontWeight(index == 0 ? .semibold : .regular) } }
                     }
                 }
             }
@@ -239,8 +252,13 @@ struct MarkdownView: View {
         }
     }
 
-    private func inline(_ text: String) -> AttributedString {
+    static func inline(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    /// The links of a text, each with what it says.
+    static func links(in text: AttributedString) -> [(url: URL, text: String)] {
+        text.runs.compactMap { run in run.link.map { ($0, String(text[run.range].characters)) } }
     }
 }
 
