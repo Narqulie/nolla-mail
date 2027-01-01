@@ -71,8 +71,7 @@ final class ComposeModel {
         var draftId: String?
         var draftMessageIds: [String]
         var files: [File]
-        /// Not there in messages kept by 0.2.0.
-        var pictures, dropped: Set<String>?
+        var pictures, dropped: Set<String>
     }
 
     /// An address to send from: an account, or one of its aliases.
@@ -247,7 +246,7 @@ final class ComposeModel {
         (to, cc, bcc, subject, quote) = (kept.to, kept.cc, kept.bcc, kept.subject, kept.quote)
         showCopies = !cc.isEmpty || !bcc.isEmpty
         text = RichText.read(kept.html, images: images)
-        (entries, pictures, dropped) = (kept.files, kept.pictures ?? [], kept.dropped ?? [])
+        (entries, pictures, dropped) = (kept.files, kept.pictures, kept.dropped)
         lose(entries.filter { $0.state == .waiting && source(of: $0) == nil })
         (sendAt, remindAt) = (kept.sendAt, kept.remindAt)
         await loadIdentity(preferring: addressed)
@@ -861,7 +860,7 @@ final class ComposeModel {
     private func compare(with draft: String, _ service: MailService) async throws {
         let place = self.place, listed = try await look(at: draft, place, service)
         guard place == self.place else { return }
-        // Messages kept by 0.2.0 have no ids yet.
+        // A file whose upload had no answer has no id yet.
         let doubtful = claim(listed), names = Set(entries.filter { doubtful.contains($0.id) }.map(\.name))
         var ids: [UUID: String] = [:]
         for index in entries.indices where entries[index].state == .stored && !listed.contains(where: { $0.id == entries[index].serverId }) {
@@ -1076,22 +1075,5 @@ enum DeliveryTimes {
         var all = [("In an Hour", now + 3600), ("In 3 Hours", now + 3 * 3600), ("Tomorrow Morning", at(8, days: 1)), ("Tomorrow Afternoon", at(13, days: 1))]
         if monday != 1 { all.append(("Monday Morning", at(8, days: monday == 0 ? 7 : monday))) }
         return all
-    }
-}
-
-extension ComposeModel.File {
-    /// Messages kept by 0.2.0 have only the first three, of files that were in the draft.
-    init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        // The draft's list has a word for a file without a name.
-        let known = try values.decode(String.self, forKey: .name)
-        name = known.isEmpty ? "attachment" : known
-        size = try values.decode(Int.self, forKey: .size)
-        contentId = try values.decodeIfPresent(String.self, forKey: .contentId)
-        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        type = try values.decodeIfPresent(String.self, forKey: .type) ?? "application/octet-stream"
-        serverId = try values.decodeIfPresent(String.self, forKey: .serverId)
-        state = try values.decodeIfPresent(State.self, forKey: .state) ?? .stored
-        trouble = try values.decodeIfPresent(String.self, forKey: .trouble)
     }
 }

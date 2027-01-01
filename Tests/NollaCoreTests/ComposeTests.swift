@@ -762,14 +762,14 @@ private final class DraftServer: @unchecked Sendable {
     }
     /// What the user is told.
     private func says(_ app: AppModel, _ text: String) -> Bool { app.toast?.text.contains(text) == true }
-    /// A message with one draft as 0.2.0 would have kept it.
+    /// A message with one draft, kept before any upload had its answer, so that no file has its id in the draft.
     private func reopened(_ app: AppModel, files: [[String: Any]]) async throws -> ComposeModel {
         let first = try await open(app)
         first.subject = "Newer"
         first.keep()
         let kept = try #require(try await unsent().first), model = ComposeModel(app: app)
         var content = try #require(try JSONSerialization.jsonObject(with: kept.content) as? [String: Any])
-        (content["files"], content["pictures"]) = (files, nil)
+        content["files"] = files.map { $0.merging(["id": UUID().uuidString, "type": "application/pdf", "state": "unsure"]) { old, _ in old } }
         await model.open(ComposeRequest(kept: KeptMessage(id: kept.id, accountId: kept.accountId, subject: kept.subject, content: try JSONSerialization.data(withJSONObject: content))))
         try #require(model.ready)
         return model
@@ -870,7 +870,7 @@ private final class DraftServer: @unchecked Sendable {
         #expect(model.attached.map(\.name) == ["a", "b"])
     }
 
-    /// 0.2.0 kept no ids of files. Two have that name, and neither has the size, so nobody can say which one to take.
+    /// Two have that name, and neither has the size, so nobody can say which one to take.
     @Test func aFileThatCouldBeEitherOfTwoIsNotGuessed() async throws {
         let server = DraftServer(holding: [.init(name: "a", size: 1), .init(name: "a", size: 2), .init(name: "b", size: 3)], drift: 10)
         let app = try await app(server.answer)
@@ -1266,7 +1266,7 @@ private final class DraftServer: @unchecked Sendable {
         #expect(server.files == ["attachment"])
     }
 
-    /// Messages kept by 0.2.0 have no ids to compare.
+    /// Without ids, the name and the size say which file is which.
     @Test func aMessageWithoutIdsIsComparedByNameAndSize() async throws {
         let server = DraftServer(holding: [.init(name: "a", size: 1), .init(name: "a", size: 2)])
         let model = try await reopened(try await app(server.answer), files: [["name": "a", "size": 1], ["name": "a", "size": 2]])
@@ -1383,15 +1383,6 @@ private final class DraftServer: @unchecked Sendable {
         // This is the yes.
         #expect(await model.send())
         #expect(server.files.isEmpty)
-    }
-
-    /// 0.2.0 kept the empty name of the draft's text answer. The list has another word for it.
-    @Test func aKeptFileWithoutANameIsFound() async throws {
-        let server = DraftServer(holding: [.init(name: "attachment", textName: "")])
-        let model = try await reopened(try await app(server.answer), files: [["name": "", "size": 1]])
-        #expect(model.attached.map(\.name) == ["attachment"])
-        #expect(await model.send())
-        #expect(server.files == ["attachment"])
     }
 
     /// A removed file is remembered by its id after a quit, too, so that the new one of that name is missed.
@@ -1744,25 +1735,6 @@ private final class DraftServer: @unchecked Sendable {
         // The draft in the first account goes, with what was in it.
         for _ in 0..<100 where !first.files.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(first.files.isEmpty)
-    }
-
-    /// 0.2.0 kept only the names of files that were in the draft.
-    @Test func aMessageKeptByAnOlderVersionStillOpens() async throws {
-        let server = DraftServer(), app = try await app(server.answer), model = await written(app)
-        model.attach(Data([1]), name: "a", type: "application/pdf")
-        try await arrived(model)
-        model.subject = "Newer"
-        model.keep()
-        var kept = try #require(try await unsent().first)
-        var content = try #require(try JSONSerialization.jsonObject(with: kept.content) as? [String: Any])
-        content["files"] = [["name": "a", "size": 1]]
-        content["pictures"] = nil
-        kept = KeptMessage(id: kept.id, accountId: kept.accountId, subject: kept.subject, content: try JSONSerialization.data(withJSONObject: content))
-        let again = ComposeModel(app: app)
-        await again.open(ComposeRequest(kept: kept))
-        #expect(again.ready && again.attached.map(\.name) == ["a"])
-        #expect(await again.send())
-        #expect(server.files == ["a"])
     }
 
     @Test func anUndoneMessageKeepsItsFile() async throws {
