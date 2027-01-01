@@ -266,6 +266,18 @@ import Testing
         #expect(app.toast == nil)
     }
 
+    /// Plain http would send the session to anyone on the way, so it is only for this computer.
+    @Test(arguments: [
+        ("mail.example.com", "https://mail.example.com"), (" https://mail.example.com/path?x=1#y ", "https://mail.example.com"),
+        ("https://user:secret@mail.example.com:8443/", "https://mail.example.com:8443"),
+        ("http://localhost:3000", "http://localhost:3000"), ("http://127.0.0.1:3000/", "http://127.0.0.1:3000"),
+        ("http://mail.example.com", nil), ("http://localhost.evil.example", nil), ("http://evil.example/localhost", nil), ("http://localhost@evil.example", nil),
+        ("ftp://mail.example.com", nil), ("javascript://mail.example.com", nil), ("https://", nil), ("", nil),
+    ] as [(String, String?)])
+    func theServerAddressThatSignInTakes(text: String, address: String?) {
+        #expect(AppModel.server(from: text)?.absoluteString == address)
+    }
+
     @Test func aFileNameShowsItsRealEnding() {
         #expect(Preview.safeName("lasku\u{202E}fdp.app") == "laskufdp.app")
         #expect(Preview.safeName("../kesä 1:2.pdf") == "-kesä 1-2.pdf")
