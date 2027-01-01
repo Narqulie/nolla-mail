@@ -184,6 +184,8 @@ struct TabStrip: View {
 
     /// `over` is by how much the strip is too wide, below zero when there is room left.
     private struct Hidden: Equatable { var before = 0.0, after = 0.0, over = 0.0 }
+    /// What ends the strip: the plus after its gap, or the button for all tabs.
+    private static let gap = 6.0, plus = 44.0, arrow = 40.0
 
     var body: some View {
         HStack(spacing: 0) {
@@ -203,13 +205,13 @@ struct TabStrip: View {
             Button("New Tab…", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
         }
         .labelStyle(.iconOnly).menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).foregroundStyle(.secondary)
-        .frame(width: 40, height: 44).contentShape(.rect).help("All Tabs")
+        .frame(width: Self.arrow, height: 44).contentShape(.rect).help("All Tabs")
     }
 
     private func strip(showsNew: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(spacing: Self.gap) {
                     ForEach(model.tabs, id: \.self) { name in
                         let open = name == model.openTab
                         let count = model.unread[name] ?? 0
@@ -232,7 +234,7 @@ struct TabStrip: View {
                         .contextMenu { menu(name) }
                     }
                     if showsNew { Button("New Tab", systemImage: "plus") { model.editingTab = TabDraft(accountId: model.accountId) }
-                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect).help("New Tab") }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).frame(width: Self.plus, height: 44).contentShape(.rect).help("New Tab") }
                 }
                 .padding(.horizontal, 10)
                 .withoutBounce()
@@ -244,8 +246,9 @@ struct TabStrip: View {
                 return Hidden(before: max(0, place.contentOffset.x), after: max(0, over - place.contentOffset.x), over: over)
             } action: { _, new in
                 hidden = new
-                // The button and the plus differ by four points in width. Without them the strip could change back and forth.
-                overflows = new.over + (overflows ? 4 : 0) > 1
+                // The question is always whether the tabs fit with the plus. While the button shows, the strip is measured without
+                // the plus and beside the button, so the difference is added. Otherwise the two states disagree and the strip flickers.
+                overflows = new.over + (overflows ? Self.gap + Self.plus - Self.arrow : 0) > 1
             }
             // Fades where there is more. The chip at the edge stays visible, so that it shows.
             .mask {
